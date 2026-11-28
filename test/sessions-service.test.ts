@@ -916,18 +916,24 @@ describe('attachments in turns', () => {
     }
   )
 
-  it('inlines a workspace file above the message and sends the combined turn', async () => {
+  it.each(['workspace', 'upload'])('inlines a %s file and keeps it readable after sending', async (kind) => {
     const db = seedWorkspace()
     const dir = worktreeWith({ 'notes.txt': 'hello world\nsecond line\n' })
     db.prepare('UPDATE workspaces SET worktree_path = ? WHERE id = ?').run(dir, 'w1')
     const { sent } = fakeBackend(SCRIPT)
     const session = newSession(db)
 
-    await sendTurn(db, session.id, 'explain this', ['notes.txt'])
+    const source =
+      kind === 'upload'
+        ? path.join(worktreeWith({ 'notes.txt': 'hello world\nsecond line\n' }), 'notes.txt')
+        : 'notes.txt'
+    await sendTurn(db, session.id, 'explain this', [source])
     await waitFor(() => sent.length === 1)
 
     const body = sent[0] ?? ''
-    expect(body).toContain('<attached file: notes.txt')
+    const label = /<attached file: (.+) —/.exec(body)![1]!
+    if (kind === 'upload') rmSync(source)
+    expect(await readFile(path.join(dir, label), 'utf8')).toBe('hello world\nsecond line\n')
     expect(body).toContain('hello world')
     expect(body.endsWith('explain this')).toBe(true)
     const userText = sessionEvents(db, session.id).find((event) => event.type === 'user.text')
