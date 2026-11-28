@@ -214,7 +214,14 @@ export function MessageList({
         {segments.map((segment, index) => {
           if (segment.kind === 'turn') return renderTurn(segment)
           if (segment.block.peer === undefined)
-            return <UserBubble key={segment.key} text={segment.block.text} onFileOpen={onFileOpen} />
+            return (
+              <UserBubble
+                key={segment.key}
+                text={segment.block.text}
+                onFileOpen={onFileOpen}
+                workspaceId={workspaceId}
+              />
+            )
           // Providers use their own turn IDs, distinct from accepted input IDs.
           const next = segments[index + 1]
           return (

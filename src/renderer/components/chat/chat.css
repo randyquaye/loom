@@ -61,6 +61,12 @@
 
 /* ---------- user bubble ---------- */
 
+.chat-user-message {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
 .chat-user {
   align-self: flex-end;
   max-width: min(76ch, 85%);
@@ -70,6 +76,88 @@
   background: var(--surface-2);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.chat-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 var(--s-2);
+}
+
+.chat-attachment {
+  align-items: center;
+  min-width: 0;
+  max-width: min(200px, 100%);
+  padding-block: 7px;
+}
+
+.chat-attachment-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  max-width: 100%;
+  height: 18px;
+  padding: 0 var(--s-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-1);
+  background: var(--surface-1);
+  color: var(--text-muted);
+  font: 11px/1 var(--font);
+  white-space: nowrap;
+}
+
+.chat-attachment-label:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.chat-attachment-label .icon {
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
+
+.chat-attachment[data-kind='image'] .icon {
+  color: var(--file-image);
+}
+.chat-attachment[data-kind='code'] .icon {
+  color: var(--file-code);
+}
+.chat-attachment[data-kind='table'] .icon {
+  color: var(--file-table);
+}
+
+.chat-attachment-name {
+  display: flex;
+  min-width: 0;
+}
+
+.chat-attachment-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.popover.chat-attachment-preview {
+  position: fixed;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: min(260px, calc(100vw - 32px));
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--panel-solid);
+}
+
+.chat-attachment-preview .chat-image {
+  margin: 0;
+  border: 0;
+}
+
+.chat-attachment-preview .chat-image img {
+  min-width: 0;
+  min-height: 0;
+  max-height: 160px;
 }
 
 /* ---------- peer input ---------- */

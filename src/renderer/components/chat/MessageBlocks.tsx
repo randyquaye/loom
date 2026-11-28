@@ -1,9 +1,13 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { usageFields, type UsageEvent } from '../../../shared/usage'
 import type { FilePatch } from '../../../shared/events'
+import { splitUserAttachments, type TranscriptAttachment } from '../../../shared/attachments'
 import { renderWithFileLinks } from '../viewer/linkify'
 import { ChatMarkdown } from './ChatMarkdown'
+import { ChatImage } from './ChatImage'
 import { CopyableLink } from '../ui/CopyableLink'
+import { clampInWindow, topBelowOrAbove, useCloseOnAnchorMove } from '../ui/anchor'
 import {
   firstLine,
   formatDuration,
@@ -125,9 +129,139 @@ function Spinner() {
 
 /* ---------- prose ---------- */
 
-export function UserBubble({ text, onFileOpen }: { text: string; onFileOpen: FileOpen | undefined }) {
+export function UserBubble({
+  text,
+  onFileOpen,
+  workspaceId
+}: {
+  text: string
+  onFileOpen: FileOpen | undefined
+  workspaceId?: string | undefined
+}) {
+  const message = splitUserAttachments(text)
   return (
-    <div className="chat-user">{onFileOpen === undefined ? text : renderWithFileLinks(text, onFileOpen)}</div>
+    <div className="chat-user-message">
+      {message.text !== '' && (
+        <div className="chat-user">
+          {onFileOpen === undefined ? message.text : renderWithFileLinks(message.text, onFileOpen)}
+        </div>
+      )}
+      {message.attachments.length > 0 && (
+        <div className="chat-attachments" role="group" aria-label="Attached files">
+          {message.attachments.map((attachment, index) => (
+            <MessageAttachment
+              key={index}
+              {...attachment}
+              workspaceId={workspaceId}
+              onFileOpen={onFileOpen}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const ATTACHMENT_GLYPHS: Record<TranscriptAttachment['kind'], string> = {
+  image: 'M2 2h12v12H2zM2 11l4-4 3 3 2-2 3 3M5 5h.01',
+  code: 'm5 4-4 4 4 4m6-8 4 4-4 4',
+  table: 'M2 2h12v12H2zM2 6h12M6 2v12M10 2v12',
+  document: 'M4 2h8v12H4zM6 6h4M6 9h4'
+}
+
+function MessageAttachment({
+  path,
+  kind,
+  workspaceId,
+  onFileOpen
+}: TranscriptAttachment & {
+  workspaceId: string | undefined
+  onFileOpen: FileOpen | undefined
+}) {
+  const [preview, setPreview] = useState(false)
+  const anchorRef = useRef<HTMLSpanElement>(null)
+  const previewRef = useRef<HTMLSpanElement>(null)
+  const closePreview = useCallback(() => setPreview(false), [])
+  useCloseOnAnchorMove(anchorRef, closePreview, preview)
+  const previewId = useId()
+  const available = !/^(?:\/|\\\\|[a-z]:)/i.test(path)
+  const name =
+    path
+      .replace(/^\.context\/attachments\/\d{4}-\d\d-\d\dT[\d-]+Z-/, '')
+      .split(/[\\/]/)
+      .pop() ?? path
+  const dot = name.lastIndexOf('.')
+  const stem = dot > 0 ? name.slice(0, dot) : name
+  const extension = dot > 0 ? name.slice(dot) : ''
+
+  function showPreview() {
+    if (available && kind === 'image') setPreview(true)
+  }
+
+  useLayoutEffect(() => {
+    const popup = previewRef.current
+    const anchor = anchorRef.current
+    if (!preview || popup === null || anchor === null) return
+    const place = () => {
+      const rect = anchor.getBoundingClientRect()
+      const width = popup.offsetWidth
+      const height = popup.offsetHeight
+      popup.style.left = `${clampInWindow(rect.right - width, width, window.innerWidth)}px`
+      popup.style.top = `${clampInWindow(topBelowOrAbove(rect, height, 4), height, window.innerHeight)}px`
+    }
+    const observer = new ResizeObserver(place)
+    observer.observe(popup)
+    place()
+    return () => observer.disconnect()
+  }, [preview])
+
+  return (
+    <span
+      ref={anchorRef}
+      className="popover-wrap chat-attachment"
+      data-kind={kind}
+      onMouseEnter={showPreview}
+      onMouseLeave={(event) => {
+        if (!event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)) closePreview()
+      }}
+      onFocus={showPreview}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget) && !event.currentTarget.matches(':hover'))
+          closePreview()
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') closePreview()
+      }}
+    >
+      <button
+        type="button"
+        className="chat-attachment-label"
+        title={`${path}${available ? '' : ' · Reattach this file to preview'}`}
+        aria-describedby={preview ? previewId : undefined}
+        disabled={!available || onFileOpen === undefined}
+        onClick={() => onFileOpen?.(path)}
+      >
+        <Svg>
+          <path d={ATTACHMENT_GLYPHS[kind]} />
+        </Svg>
+        <span className="chat-attachment-name">
+          <span>{stem}</span>
+          {extension}
+        </span>
+      </button>
+      {preview &&
+        createPortal(
+          <span ref={previewRef} id={previewId} role="tooltip" className="popover chat-attachment-preview">
+            <ChatImage
+              src={encodeURIComponent(path).replaceAll('%2F', '/')}
+              alt={name}
+              workspaceId={workspaceId}
+              onOpen={undefined}
+            />
+          </span>,
+          document.body
+        )}
+    </span>
   )
 }
 
