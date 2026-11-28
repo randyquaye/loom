@@ -211,7 +211,6 @@ export function SessionTabs({
                   }}
                 >
                   {children.length}
-                  <span aria-hidden="true">⌄</span>
                 </button>
               )}
               {!readOnly && !session.parentSessionId && (

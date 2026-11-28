@@ -17,6 +17,7 @@ const help =
   'loom message list\nloom message send --to SESSION_ID --text TEXT [--id UUID]\nloom message reply --message MESSAGE_ID --text TEXT [--id UUID]\n' +
   'loom subagent spawn --backend PROVIDER --workspace shared|isolated --title TITLE (--text TEXT|--task-file PATH) [--model MODEL] [--effort EFFORT] [--id UUID]\n' +
   'loom subagent list\nloom subagent status --to SESSION_ID\n' +
+  'loom subagent wait --to SESSION_ID [--timeout-ms 0..25000]\n' +
   'loom subagent send|steer|interrupt --to SESSION_ID (--text TEXT|--task-file PATH) [--id UUID]\n' +
   'loom subagent stop|resume|close --to SESSION_ID [--id UUID]\nloom subagent answer --to SESSION_ID --answer-file PATH [--id UUID]\n' +
   'Returns JSON. Creation keeps the original checkout unchanged and never pushes or fetches.'
@@ -84,9 +85,19 @@ async function subagent(command, options) {
   const token = process.env.LOOM_SUBAGENT_TOKEN
   if (!url || !token) throw new Error('Subagent control is unavailable in this session')
   if (
-    !['spawn', 'list', 'status', 'send', 'steer', 'interrupt', 'stop', 'resume', 'answer', 'close'].includes(
-      command
-    )
+    ![
+      'spawn',
+      'list',
+      'status',
+      'wait',
+      'send',
+      'steer',
+      'interrupt',
+      'stop',
+      'resume',
+      'answer',
+      'close'
+    ].includes(command)
   )
     throw new Error(help)
   const flags = new Map()
@@ -100,6 +111,7 @@ async function subagent(command, options) {
     '--text',
     '--task-file',
     '--answer-file',
+    '--timeout-ms',
     '--id'
   ]
   for (let i = 0; i < options.length; i += 2) {
@@ -121,9 +133,11 @@ async function subagent(command, options) {
   for (const [name, value] of flags) {
     if (name === '--task-file') body.text = readContainedFile(value)
     else if (name === '--answer-file') body.answer = JSON.parse(readContainedFile(value))
+    else if (name === '--timeout-ms') body.timeoutMs = Number(value)
     else body[name.slice(2)] = value
   }
-  if (!['list', 'status'].includes(command)) body.id ??= randomUUID()
+  const readOnly = ['list', 'status', 'wait'].includes(command)
+  if (!readOnly) body.id ??= randomUUID()
   for (let attempt = 0; attempt < 2; attempt++) {
     let response
     let result
@@ -138,7 +152,11 @@ async function subagent(command, options) {
       result = await response.json()
     } catch {
       if (attempt === 0) continue
-      throw new Error(`Subagent connection failed; acceptance is unknown. Retry with --id ${body.id}`)
+      throw new Error(
+        readOnly
+          ? 'Subagent connection failed; retry the status or wait command.'
+          : `Subagent connection failed; acceptance is unknown. Retry with --id ${body.id}`
+      )
     }
     if (!response.ok || result.error) throw new Error(result.error ?? 'Subagent command was refused')
     return result

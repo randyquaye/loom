@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openDb } from '../src/main/db'
 import { git } from '../src/main/git/run'
 import { registerBackend } from '../src/main/agents/registry'
+import type { RunningSession } from '../src/main/agents/types'
 import { createEventQueue } from '../src/main/agents/queue'
 import { setEnvSecretStore } from '../src/main/env/vars'
 import { aesGcmCipher, createSecretStore } from '../src/main/secrets'
@@ -20,7 +21,13 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
 })
 
-async function fixture() {
+async function fixture(
+  options: {
+    steering?: 'reject' | 'unsupported'
+    holdChildren?: boolean
+    parentBackend?: 'claude' | 'codex'
+  } = {}
+) {
   const root = await mkdtemp(path.join(tmpdir(), 'loom-subagents-'))
   await git(root, ['init', '-q'])
   await git(root, ['config', 'user.name', 'Test'])
@@ -39,6 +46,8 @@ async function fixture() {
   service.persistQueues(sqliteQueueStore(db))
   const streams = new Map<string, ReturnType<typeof createEventQueue>>()
   const sent = new Map<string, string[]>()
+  const steered = new Map<string, string[]>()
+  const releaseSends: Array<() => void> = []
   const cancelled = new Set<string>()
   for (const id of ['claude', 'codex'] as const)
     registerBackend({
@@ -51,12 +60,23 @@ async function fixture() {
         const events = createEventQueue()
         streams.set(sessionId, events)
         sent.set(sessionId, [])
-        return {
+        steered.set(sessionId, [])
+        const session: RunningSession = {
           send: async (text) => {
             sent.get(sessionId)!.push(text)
+            if (
+              options.holdChildren &&
+              db.prepare('SELECT 1 FROM sessions WHERE id=? AND parent_session_id IS NOT NULL').get(sessionId)
+            )
+              await new Promise<void>((resolve) => releaseSends.push(resolve))
           },
-          steer: async (text) => {
-            sent.get(sessionId)!.push(text)
+          steer: async (text, _images, messageId) => {
+            if (options.steering === 'reject') throw new Error('The turn ended before guidance was delivered')
+            steered.get(sessionId)!.push(text)
+            const prompt = service
+              .sessionEvents(db, sessionId)
+              .findLast((event) => event.type === 'user.text')!
+            events.push({ type: 'user.steer', turnId: prompt.turnId, text, messageId })
           },
           cancel: async () => {
             cancelled.add(sessionId)
@@ -67,11 +87,13 @@ async function fixture() {
           },
           events: events.iterable
         }
+        if (options.steering === 'unsupported') delete session.steer
+        return session
       }
     })
   const parent = service.createSession(db, {
     workspaceId: 'w',
-    backend: 'claude',
+    backend: options.parentBackend ?? 'claude',
     model: 'test',
     effort: 'high',
     title: 'Parent'
@@ -92,6 +114,7 @@ async function fixture() {
   })
   service.setSessionSubagents(controller)
   cleanup.push(async () => {
+    for (const release of releaseSends) release()
     service.closeAllSessions(db)
     service.setSessionSubagents(null)
     service.setLoomDataRoot(null)
@@ -115,8 +138,8 @@ async function fixture() {
       body: (await response.json()) as { session: SessionRow; workspace: WorkspaceRow; error?: string }
     }
   }
-  const spawn = (workspace = 'shared', id = randomUUID()) =>
-    request({
+  const spawn = async (workspace = 'shared', id = randomUUID()) => {
+    const receipt = await request({
       operation: 'spawn',
       id,
       backend: 'codex',
@@ -126,10 +149,15 @@ async function fixture() {
       text: 'Review source.txt',
       workspace
     })
+    if (receipt.status === 200)
+      await vi.waitFor(() => expect(streams.has(receipt.body.session.id)).toBe(true))
+    return receipt
+  }
   const finish = (id: string, text = 'Review complete') => {
-    streams.get(id)!.push({ type: 'turn.started', turnId: 'finish', at: Date.now() })
-    streams.get(id)!.push({ type: 'text.done', turnId: 'finish', text })
-    streams.get(id)!.push({ type: 'turn.done', turnId: 'finish', stopReason: 'end' })
+    const turnId = randomUUID()
+    streams.get(id)!.push({ type: 'turn.started', turnId, at: Date.now() })
+    streams.get(id)!.push({ type: 'text.done', turnId, text })
+    streams.get(id)!.push({ type: 'turn.done', turnId, stopReason: 'end' })
   }
   return {
     db,
@@ -141,6 +169,7 @@ async function fixture() {
     spawn,
     finish,
     sent,
+    steered,
     streams,
     cancelled,
     revoke: () => {
@@ -150,6 +179,167 @@ async function fixture() {
 }
 
 describe('owned subagent sessions', () => {
+  it('reports live work independently of an empty child queue and exposes waiting questions', async () => {
+    const h = await fixture()
+    const child = (await h.spawn()).body.session.id
+    expect(h.controller.status(h.parent.id, child)).toMatchObject({
+      state: 'running',
+      running: true,
+      queue: []
+    })
+    const prompt = service.sessionEvents(h.db, child).findLast((e) => e.type === 'user.text')!
+    h.streams.get(child)!.push({
+      type: 'question.requested',
+      requestId: 'choice',
+      turnId: prompt.turnId,
+      blocking: true,
+      questions: []
+    })
+    await vi.waitFor(() =>
+      expect(h.controller.status(h.parent.id, child)).toMatchObject({
+        state: 'waiting',
+        running: true,
+        questions: [{ requestId: 'choice' }]
+      })
+    )
+    await vi.waitFor(() => expect(h.steered.get(h.parent.id)![0]).toContain('needs a task answer'))
+  })
+
+  it('returns stored spawn and follow-up receipts without waiting for provider completion', async () => {
+    const h = await fixture({ holdChildren: true })
+    const launch = h.spawn()
+    await vi.waitFor(() => expect([...h.sent.keys()]).toHaveLength(2))
+    const receipt = await Promise.race([
+      launch,
+      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 100))
+    ])
+    expect(receipt).toMatchObject({ status: 200, body: { receipt: 'stored' } })
+    const child = receipt!.body.session.id
+    h.finish(child)
+    await vi.waitFor(() => expect(service.sessionActivity().bySession[child]).toBeUndefined())
+    const followup = h.request({ operation: 'send', id: randomUUID(), to: child, text: 'Review again' })
+    const next = await Promise.race([
+      followup,
+      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 100))
+    ])
+    expect(next).toMatchObject({ status: 200, body: { receipt: 'stored' } })
+  })
+
+  it.each(['claude', 'codex'] as const)(
+    'delivers child results during an active %s parent turn exactly once',
+    async (parentBackend) => {
+      const h = await fixture({ parentBackend })
+      const child = (await h.spawn()).body.session.id
+      h.finish(child)
+      await vi.waitFor(() => expect(h.steered.get(h.parent.id)).toHaveLength(1))
+      expect(h.steered.get(h.parent.id)![0]).toContain('Review complete')
+      expect(service.sessionActivity().bySession[h.parent.id]).toBe('w')
+      expect(service.sessionQueue(h.parent.id)).toEqual([])
+      await vi.waitFor(() =>
+        expect(h.controller.status(h.parent.id, child).assignments[0]).toMatchObject({
+          state: 'returned',
+          delivery: { state: 'delivered' }
+        })
+      )
+      h.controller.flush()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(h.steered.get(h.parent.id)).toHaveLength(1)
+      expect(
+        service
+          .sessionEvents(h.db, h.parent.id)
+          .filter((e) => e.type === 'user.steer' && e.delegation?.childSessionId === child)
+      ).toHaveLength(1)
+    }
+  )
+
+  it.each(['reject', 'unsupported'] as const)(
+    'queues a reply when steering is %s and delivers after turn completion',
+    async (steering) => {
+      const h = await fixture({ steering })
+      const child = (await h.spawn()).body.session.id
+      h.finish(child)
+      await vi.waitFor(() => expect(service.sessionQueue(h.parent.id)).toHaveLength(1))
+      expect(h.controller.status(h.parent.id, child).assignments[0]).toMatchObject({
+        delivery: { state: 'queued', reason: 'parent_busy' }
+      })
+      h.finish(h.parent.id)
+      await vi.waitFor(() => expect(h.sent.get(h.parent.id)).toHaveLength(2))
+      expect(service.sessionQueue(h.parent.id)).toEqual([])
+      expect(h.controller.status(h.parent.id, child).assignments[0]).toMatchObject({
+        delivery: { state: 'delivered' }
+      })
+    }
+  )
+
+  it('keeps simultaneous child results independently attributable and acknowledged', async () => {
+    const h = await fixture()
+    const first = (await h.spawn()).body.session.id
+    const second = (await h.spawn()).body.session.id
+    h.finish(first, 'First result')
+    h.finish(second, 'Second result')
+    await vi.waitFor(() => expect(h.steered.get(h.parent.id)).toHaveLength(2))
+    for (const child of [first, second]) {
+      expect(h.controller.status(h.parent.id, child).assignments[0]).toMatchObject({
+        delivery: { state: 'delivered' }
+      })
+    }
+    expect(service.sessionQueue(h.parent.id)).toEqual([])
+  })
+
+  it('preserves queued human input ahead of child results', async () => {
+    const h = await fixture()
+    const child = (await h.spawn()).body.session.id
+    await service.sendTurn(h.db, h.parent.id, 'Human follow-up')
+    h.finish(child)
+    await vi.waitFor(() => expect(service.sessionQueue(h.parent.id)).toHaveLength(2))
+    expect(h.steered.get(h.parent.id)).toEqual([])
+    h.finish(h.parent.id)
+    await vi.waitFor(() => expect(h.sent.get(h.parent.id)![1]).toBe('Human follow-up'))
+    h.finish(h.parent.id)
+    await vi.waitFor(() => expect(h.sent.get(h.parent.id)![2]).toContain('Review complete'))
+  })
+
+  it('waits for a child result within the existing parent turn and supports bounded status checks', async () => {
+    const h = await fixture()
+    const child = (await h.spawn()).body.session.id
+    const waiting = h.request({ operation: 'wait', to: child, timeoutMs: 1000 })
+    h.finish(child)
+    expect(await waiting).toMatchObject({
+      status: 200,
+      body: { state: 'idle', assignments: [{ state: 'returned', result: 'Review complete' }] }
+    })
+    expect(service.sessionActivity().bySession[h.parent.id]).toBe('w')
+    await h.request({ operation: 'send', id: randomUUID(), to: child, text: 'Again' })
+    expect(await h.request({ operation: 'wait', to: child, timeoutMs: 0 })).toMatchObject({
+      status: 200,
+      body: { state: 'running' }
+    })
+    expect((await h.request({ operation: 'wait', to: child, timeoutMs: 0 }, h.other.id)).status).toBe(403)
+  })
+
+  it.each(['paused', 'limit'] as const)(
+    'keeps results visible and explains delivery held by %s',
+    async (held) => {
+      const h = await fixture()
+      const child = (await h.spawn()).body.session.id
+      h.db
+        .prepare(
+          `UPDATE sessions SET ${held === 'paused' ? 'delegation_paused=1' : 'delegation_continuations=32'} WHERE id=?`
+        )
+        .run(h.parent.id)
+      h.finish(child)
+      await vi.waitFor(() =>
+        expect(h.controller.status(h.parent.id, child).assignments[0]).toMatchObject({
+          state: 'returned',
+          result: 'Review complete',
+          delivery: { state: 'held', reason: held === 'paused' ? 'parent_paused' : 'continuation_limit' }
+        })
+      )
+      expect(h.steered.get(h.parent.id)).toEqual([])
+      expect(service.sessionQueue(h.parent.id)).toEqual([])
+    }
+  )
+
   it('creates one cross-provider child per request and keeps ownership across follow-ups', async () => {
     const h = await fixture()
     const id = randomUUID()

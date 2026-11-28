@@ -340,9 +340,9 @@ function recordEvent(db: Database.Database, sessionId: string, event: AgentEvent
     const waiting = db
       .prepare('SELECT payload FROM pending_deliveries WHERE id=? AND session_id=?')
       .get(event.messageId, sessionId) as { payload: string } | undefined
-    const delegation =
-      waiting === undefined ? undefined : (JSON.parse(waiting.payload) as PreparedTurn).delegation
-    if (delegation !== undefined) stamped = { ...event, delegation }
+    const input = waiting === undefined ? undefined : (JSON.parse(waiting.payload) as PreparedTurn)
+    if (input?.delegation !== undefined)
+      stamped = { ...event, text: input.displayText ?? event.text, delegation: input.delegation }
   }
   if (
     (event.type === 'turn.done' && event.at === undefined) ||
@@ -852,6 +852,38 @@ export function receiveSessionMessage(db: Database.Database, sessionId: string, 
     return
   }
   sendDetached(db, sessionId, input, 'peer.message')
+}
+
+/** Owned child notifications can enter an active parent turn; peer messages cannot. */
+export async function receiveSubagentMessage(
+  db: Database.Database,
+  sessionId: string,
+  input: PreparedTurn
+): Promise<void> {
+  if (input.delegation === undefined || input.delegation.kind === 'instruction')
+    throw new Error('Expected an owned child notification')
+  assertDelegationDelivery(sessionId, input)
+  if (
+    busyTurns.has(sessionId) &&
+    live.get(sessionId)?.steer !== undefined &&
+    !queues.get(sessionId)?.length &&
+    !promotions.has(sessionId) &&
+    sessionSubagents?.canContinue(sessionId)
+  ) {
+    const promotion = { drain: false }
+    promotions.set(sessionId, promotion)
+    try {
+      await steerTurn(db, sessionId, input.text, [], [], input.messageId, undefined, input.delegation)
+    } catch {
+      // A turn can end before guidance is accepted. Keep the same durable message ID.
+      enqueueTurn(db, sessionId, input)
+    } finally {
+      if (promotions.get(sessionId) === promotion) promotions.delete(sessionId)
+      if (promotion.drain && !busyTurns.has(sessionId)) drainQueue(db, sessionId)
+    }
+    return
+  }
+  receiveSessionMessage(db, sessionId, input)
 }
 
 export function sendTurn(
