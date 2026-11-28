@@ -13,7 +13,7 @@ import Base from '../layouts/Base.astro'
         <p class="eyebrow">02</p>
         <h2 id="ch-workspaces">Give each task its own workspace.</h2>
         <p class="lede">
-          Every workspace is a fresh git worktree on its own branch, with up to five agent
+          Every workspace is a fresh git worktree on its own branch, with up to ten agent
           conversations inside it.
         </p>
       </div>
@@ -85,6 +85,14 @@ import Base from '../layouts/Base.astro'
           <dd>
             Claude and Codex through their own command-line tools. Gemini and Qwen work with an
             API key stored in your macOS Keychain.
+          </dd>
+        </div>
+        <div class="faq-row">
+          <dt>Can agents delegate work?</dt>
+          <dd>
+            Claude and Codex subagents work under a parent conversation, using shared files or
+            an isolated workspace. Open the parent's subagent menu to inspect their work
+            alongside the main conversation.
           </dd>
         </div>
         <div class="faq-row">
