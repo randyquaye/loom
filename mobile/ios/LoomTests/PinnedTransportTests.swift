@@ -203,7 +203,7 @@ final class PinnedTransportTests: XCTestCase {
         }
         // The runner granted mobile.v1 because the pinned upgrade asked for it.
         XCTAssertEqual(answer.map { String(decoding: $0, as: UTF8.self) }, #"{"type":"hello","protocol":6,"capabilities":["bots.v1","mobile.v1"]}"#)
-        XCTAssertEqual(runner.upgradeRequests.first?["x-loom-capabilities"], "bots.v1,mobile.v1")
+        XCTAssertEqual(runner.upgradeRequests.first?["x-loom-capabilities"], "bots.v1,mobile.v1,subagents.v1")
         XCTAssertNil(runner.upgradeRequests.first?["origin"])
         socket.close()
 

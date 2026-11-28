@@ -122,5 +122,14 @@ export const useProjects = create<ProjectsState>((set, get) => ({
 // so the sidebar reflects initializing/setting_up/ready/error — and model renames —
 // without polling.
 window.loom.onWorkspaceState((push) => {
+  if (
+    push.projectId &&
+    !useProjects.getState().workspacesByProject[push.projectId]?.some((row) => row.id === push.workspaceId)
+  ) {
+    void useProjects
+      .getState()
+      .loadWorkspaces(push.projectId)
+      .catch(() => {})
+  }
   useProjects.getState().applyWorkspaceState(push.workspaceId, push.state, push.name)
 })

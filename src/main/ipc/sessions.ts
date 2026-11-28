@@ -3,6 +3,7 @@ import { sessionInstructions } from '../sessions/instructions'
 import { markSessionRead, unreadSessions } from '../sessions/unread'
 import {
   answerQuestion,
+  assertHumanSession,
   cancelTurn,
   closedSessions,
   closeSessionRow,
@@ -49,5 +50,8 @@ export function registerSessionsIpc(deps: IpcDeps): void {
   handle('sessions:closed', ({ workspaceId }) => closedSessions(deps.db, workspaceId))
   handle('sessions:reopen', ({ sessionId }) => reopenSession(deps.db, sessionId))
   handle('sessions:queue', ({ sessionId }) => sessionQueue(sessionId))
-  handle('sessions:dequeue', ({ sessionId, index }) => dequeue(sessionId, index))
+  handle('sessions:dequeue', ({ sessionId, index }) => {
+    assertHumanSession(deps.db, sessionId)
+    return dequeue(sessionId, index)
+  })
 }

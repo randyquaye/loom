@@ -66,7 +66,7 @@ actor RunnerConnection {
     /// The stable base protocol (RUNNER_PROTOCOL). Additions are negotiated as capabilities.
     static let protocolVersion = 6
     /// Asked for on every upgrade (`x-loom-capabilities`). The runner's hello grants a subset.
-    static let requestedCapabilities = ["bots.v1", "mobile.v1"]
+    static let requestedCapabilities = ["bots.v1", "mobile.v1", "subagents.v1"]
     /// Without it the runner neither lists projects for a phone nor applies mobile scope rules,
     /// so nothing is asked of a runner that did not grant it. Bots are optional.
     static let requiredCapability = "mobile.v1"

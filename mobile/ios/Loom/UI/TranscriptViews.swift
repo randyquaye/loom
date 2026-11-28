@@ -8,15 +8,23 @@ struct TranscriptRow: View {
 
     var body: some View {
         switch block.content {
-        case .user(let text):
-            HStack {
-                Spacer(minLength: 40)
-                Text(text)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .background(LoomStyle.quiet, in: RoundedRectangle(cornerRadius: 20))
-                    .accessibilityLabel("You said: \(text)")
+        case .user(let text, let source):
+            if let source {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(source).font(.caption).foregroundStyle(LoomStyle.secondary)
+                    Text(text).textSelection(.enabled)
+                }
+                .accessibilityElement(children: .combine)
+            } else {
+                HStack {
+                    Spacer(minLength: 40)
+                    Text(text)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(LoomStyle.quiet, in: RoundedRectangle(cornerRadius: 20))
+                        .accessibilityLabel("You said: \(text)")
+                }
             }
         case .assistant(let text):
             if !text.isEmpty { MarkdownText(text: text).lineSpacing(4) }

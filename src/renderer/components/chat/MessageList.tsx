@@ -6,6 +6,7 @@ import { usageByTurn } from '../../../shared/usage'
 import { ChatEmptyState } from './ChatEmptyState'
 import { QuestionCard } from './QuestionCard'
 import { PeerMessage } from './PeerMessage'
+import { DelegationMessage } from './DelegationMessage'
 import {
   AssistantText,
   ErrorRow,
@@ -213,6 +214,14 @@ export function MessageList({
       <div className="chat-column">
         {segments.map((segment, index) => {
           if (segment.kind === 'turn') return renderTurn(segment)
+          if (segment.block.delegation)
+            return (
+              <DelegationMessage
+                key={segment.key}
+                origin={segment.block.delegation}
+                text={segment.block.text}
+              />
+            )
           if (segment.block.peer === undefined)
             return <UserBubble key={segment.key} text={segment.block.text} onFileOpen={onFileOpen} />
           // Providers use their own turn IDs, distinct from accepted input IDs.

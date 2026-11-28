@@ -266,7 +266,8 @@ const api: LoomApi = {
   onTerminalExit: (cb) => subscribe<TerminalExitPush>(TERMINAL_EXIT_CHANNEL, cb),
   onWorkspaceState: (cb) => subscribe<WorkspaceStatePush>(WORKSPACE_STATE_CHANNEL, cb),
   onSessionQueue: (cb) => subscribe<SessionQueuePush>(SESSION_QUEUE_CHANNEL, cb),
-  onSessionTitle: (cb) => subscribe<SessionTitlePush>(SESSION_TITLE_CHANNEL, cb)
+  onSessionTitle: (cb) => subscribe<SessionTitlePush>(SESSION_TITLE_CHANNEL, cb),
+  onSessionsChanged: (cb) => subscribe<{ workspaceId: string }>('sessions:changed', cb)
 }
 
 contextBridge.exposeInMainWorld('loom', api)

@@ -38,6 +38,9 @@ data class SessionInfo(
     val title: String,
     val createdAt: Long,
     val closedAt: Long?,
+    val parentSessionId: String? = null,
+    val parentTitle: String? = null,
+    val parentWorkspaceId: String? = null,
 )
 
 data class FileEntry(val name: String, val path: String, val isDir: Boolean)
@@ -96,6 +99,9 @@ object Rows {
             title = row.string("title")?.takeIf { it.isNotBlank() } ?: "Untitled session",
             createdAt = row.long("createdAt") ?: 0,
             closedAt = row.long("closedAt"),
+            parentSessionId = row.string("parentSessionId"),
+            parentTitle = row.string("parentTitle"),
+            parentWorkspaceId = row.string("parentWorkspaceId"),
         )
     }
 

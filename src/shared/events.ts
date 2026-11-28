@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { delegatedQuestion, delegationOrigin } from './delegation'
 
 export const toolName = z.enum(['read_file', 'write_file', 'edit_file', 'bash', 'glob', 'grep'])
 export type ToolName = z.infer<typeof toolName>
@@ -16,6 +17,7 @@ export const questionRequest = z.object({
   turnId: z.string(),
   callId: z.string().optional(),
   purpose: z.literal('approval').optional(),
+  delegated: delegatedQuestion.optional(),
   blocking: z.boolean(),
   questions: z.array(
     z.object({
@@ -57,13 +59,15 @@ export const agentEvent = z.discriminatedUnion('type', [
     turnId: z.string(),
     text: z.string(),
     actorId: z.string().optional(),
-    peer: sessionMessageOrigin.optional()
+    peer: sessionMessageOrigin.optional(),
+    delegation: delegationOrigin.optional()
   }),
   z.object({
     type: z.literal('user.steer'),
     turnId: z.string(),
     text: z.string(),
-    messageId: z.string().optional()
+    messageId: z.string().optional(),
+    delegation: delegationOrigin.optional()
   }),
   z.object({ type: z.literal('turn.started'), turnId: z.string(), at: z.number() }),
   z.object({ type: z.literal('text.delta'), turnId: z.string(), text: z.string() }),

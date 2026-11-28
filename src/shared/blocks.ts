@@ -1,4 +1,5 @@
 import type { AgentEvent, QuestionAnswer, QuestionRequest, SessionMessageOrigin } from './events'
+import type { DelegationOrigin } from './delegation'
 
 /** turnId is the producing event's turn (additive; absent on turn-less errors), used to group a turn. */
 export type Block =
@@ -10,7 +11,14 @@ export type Block =
       resolved: boolean
       answers?: QuestionAnswer['answers']
     }
-  | { kind: 'user'; id: string; text: string; turnId?: string; peer?: SessionMessageOrigin }
+  | {
+      kind: 'user'
+      id: string
+      text: string
+      turnId?: string
+      peer?: SessionMessageOrigin
+      delegation?: DelegationOrigin
+    }
   | { kind: 'text'; id: string; text: string; turnId?: string }
   | { kind: 'reasoning'; id: string; text: string; turnId?: string }
   | {
@@ -100,7 +108,8 @@ export function deriveBlocks(events: AgentEvent[]): Block[] {
           id: `user-${event.turnId}-${blocks.length}`,
           text: event.text,
           turnId: event.turnId,
-          ...(event.type === 'user.text' && event.peer !== undefined ? { peer: event.peer } : {})
+          ...(event.type === 'user.text' && event.peer !== undefined ? { peer: event.peer } : {}),
+          ...(event.delegation === undefined ? {} : { delegation: event.delegation })
         })
         if (event.type === 'user.steer') textByTurn.delete(event.turnId)
         break

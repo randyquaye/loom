@@ -17,7 +17,7 @@ import {
   type WorkspacePowerPush
 } from '../../shared/ipc-contract'
 import { NOTIFICATION_CHANNEL, type Notification } from '../../shared/notifications'
-import { RUNNER_CAPABILITIES, supportsBots } from '../../shared/runner-capabilities'
+import { RUNNER_CAPABILITIES, supportsBots, supportsSubagents } from '../../shared/runner-capabilities'
 import { registerBackends } from '../agents/wiring'
 import { setCodexQuotaObserver } from '../agents/cli/codex-session'
 import type { GoogleClient } from '../auth/google'
@@ -71,12 +71,16 @@ import {
   setTitleSink,
   setTurnStartGuard,
   setSessionMessaging,
+  setSessionSubagents,
+  setSessionChangedSink,
   receiveSessionMessage,
   sessionActivity,
+  busySessionWorkspaces,
   stopSessionWork,
   suspendWorkspaceSessions
 } from '../sessions/service'
 import { createSessionMessaging } from '../sessions/messaging'
+import { createSessionSubagents } from '../sessions/subagents'
 import { setRemoteAccess, setWorkspaceStateSink } from '../workspace/bootstrap'
 import type { WorkspacePlacement } from '../workspace/placement'
 import { createIdlePrompts } from '../workspace/idle-prompt'
@@ -424,7 +428,7 @@ export async function startRunner(config: RunnerConfig): Promise<Runner> {
       if (push.state === 'stopped' || push.state === 'error') idle.stopped(push.workspaceId)
     },
     signals: {
-      busyWorkspaces: () => Object.values(sessionActivity().bySession),
+      busyWorkspaces: () => busySessionWorkspaces(db),
       terminalIoAt: (id) => terminalIoAt(getWorkspaceOrThrow(db, id).worktreePath),
       forwardedWorkspaces: () => forwardedWorkspaces(),
       runningCommand: (id) => runtimeFor(getWorkspaceOrThrow(db, id), config.dataDir).runningCommand()
@@ -664,7 +668,30 @@ export async function startRunner(config: RunnerConfig): Promise<Runner> {
     receive: (sessionId, input) => receiveSessionMessage(db, sessionId, input)
   })
   setSessionMessaging(messaging)
+  const subagents = createSessionSubagents({
+    db,
+    dataRoot: config.dataDir,
+    url(sessionId) {
+      const workspace = db
+        .prepare('SELECT w.runtime FROM sessions s JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?')
+        .get(sessionId) as { runtime: string } | undefined
+      if (workspace?.runtime === 'container') return config.signIn?.publicUrl
+      const host = ['0.0.0.0', '::'].includes(config.host) ? '127.0.0.1' : config.host
+      return `http://${host.includes(':') ? `[${host}]` : host}:${messagingPort}`
+    },
+    isAdmitted(ownerId) {
+      if (ownerId === null) return false
+      try {
+        admission.assertNewWork(ownerId)
+        return isAdmitted(ownerId)
+      } catch {
+        return false
+      }
+    }
+  })
+  setSessionSubagents(subagents)
   pages.route('/', messaging.routes)
+  pages.route('/', subagents.routes)
   if (signInPages !== undefined) pages.route('/', signInPages)
   if (logins?.githubRoutes !== undefined) pages.route('/', logins.githubRoutes)
   pages.route(
@@ -721,6 +748,19 @@ export async function startRunner(config: RunnerConfig): Promise<Runner> {
       access.mayControlWorkspace(caller.userId, workspaceId, caller.capabilities),
     pushFor(caller, channel, payload, workspaceId) {
       if (!mobileAccess.mayReceive(caller, channel)) return undefined
+      if (!supportsSubagents(caller.capabilities)) {
+        const id = (payload as { sessionId?: string }).sessionId
+        if (
+          id &&
+          (
+            db.prepare('SELECT parent_session_id AS parent FROM sessions WHERE id=?').get(id) as
+              { parent: string | null } | undefined
+          )?.parent
+        )
+          return undefined
+        if (channel === SESSION_ACTIVITY_CHANNEL)
+          return access.activityFor(caller.userId, payload as SessionActivity, caller.capabilities ?? [])
+      }
       if (supportsBots(caller.capabilities ?? RUNNER_CAPABILITIES)) return payload
       if (channel.startsWith('bots:') || (workspaceId !== undefined && access.isBotWorkspace(workspaceId)))
         return undefined
@@ -789,6 +829,7 @@ export async function startRunner(config: RunnerConfig): Promise<Runner> {
   setSessionSink(toOwnerOfSession(SESSION_EVENT_CHANNEL))
   setQueueSink(toOwnerOfSession(SESSION_QUEUE_CHANNEL))
   setTitleSink(toOwnerOfSession(SESSION_TITLE_CHANNEL))
+  setSessionChangedSink((push) => toWorkspace(push.workspaceId, 'sessions:changed', push))
   setWorkspaceStateSink((push) => toWorkspace(push.workspaceId, WORKSPACE_STATE_CHANNEL, push))
   setTerminalSink((channel, push) => {
     const workspaceId = access.workspaceOf('terminal', push.id)
@@ -818,6 +859,8 @@ export async function startRunner(config: RunnerConfig): Promise<Runner> {
       await power.close()
       closeAllSessions(db)
       setSessionMessaging(null)
+      setSessionSubagents(null)
+      setSessionChangedSink(null)
       await server.close()
       await logins?.close()
       setContainerLogins(null)

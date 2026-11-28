@@ -33,7 +33,7 @@ struct ConversationView: View {
         let timeline = scope.timeline(sessionId)
         let blocks = timeline?.transcript.blocks ?? []
         let running = scope.isRunning(sessionId: sessionId)
-        let readOnly = !scope.canControl(session.workspaceId)
+        let readOnly = !scope.canControl(session.workspaceId) || session.parentSessionId != nil
         // Changes whenever anything worth following arrives, including text growing in place.
         let tail = "\(timeline?.cursor ?? 0)-\(running)"
         return ScrollViewReader { proxy in
@@ -92,7 +92,15 @@ struct ConversationView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Composer(sessionId: sessionId, workspaceId: session.workspaceId, running: running, confirmCancel: $confirmCancel)
+                if let parentId = session.parentSessionId {
+                    NavigationLink("Managed by \(session.parentTitle ?? "parent session")") {
+                        ConversationView(sessionId: parentId)
+                    }
+                    .font(.footnote)
+                    .padding()
+                } else {
+                    Composer(sessionId: sessionId, workspaceId: session.workspaceId, running: running, confirmCancel: $confirmCancel)
+                }
             }
         }
         .navigationTitle(session.title)

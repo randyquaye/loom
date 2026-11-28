@@ -420,7 +420,7 @@ describe('session service', () => {
 
   it('creates sessions and enforces the per-workspace cap', () => {
     const db = seedWorkspace()
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 10; i++) {
       createSession(db, {
         workspaceId: 'w1',
         backend: 'qwen',
@@ -429,14 +429,14 @@ describe('session service', () => {
         title: `s${i}`
       })
     }
-    expect(listSessions(db, 'w1')).toHaveLength(5)
+    expect(listSessions(db, 'w1')).toHaveLength(10)
     expect(() =>
       createSession(db, {
         workspaceId: 'w1',
         backend: 'qwen',
         model: 'qwen3-max',
         effort: 'medium',
-        title: 'sixth'
+        title: 'eleventh'
       })
     ).toThrow(SessionLimitError)
   })
@@ -544,7 +544,7 @@ describe('session service', () => {
       title: 'closed'
     })
     closeSessionRow(db, closed.id)
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 10; i++) {
       createSession(db, {
         workspaceId: 'w1',
         backend: 'qwen',

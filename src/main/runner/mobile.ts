@@ -32,6 +32,7 @@ const MOBILE_PUSHES: ReadonlySet<string> = new Set([
   'session:activity',
   'session:queue',
   'session:title',
+  'sessions:changed',
   'workspace:state',
   'workspaces:powerChanged',
   'bots:changed'

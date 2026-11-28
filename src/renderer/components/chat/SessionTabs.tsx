@@ -57,7 +57,7 @@ export function SessionTabs({
   const closeInstructions = useCallback(() => setInstructionsSession(null), [])
 
   function closeTab(session: SessionRow) {
-    if (readOnly) return
+    if (readOnly || session.parentSessionId) return
     closeSession(workspaceId, session.id)
       .then(() => useUi.getState().saveComposeDraft(session.id, ''))
       .catch((err: unknown) => push(`Could not close session: ${String(err)}`, 'err'))
@@ -73,7 +73,7 @@ export function SessionTabs({
   }
 
   function forkTab(session: SessionRow) {
-    if (readOnly || botWorkspace) return
+    if (readOnly || botWorkspace || session.parentSessionId) return
     window.loom.sessions
       .fork({
         workspaceId,
@@ -111,10 +111,11 @@ export function SessionTabs({
             <button
               role="tab"
               aria-selected={on}
-              aria-label={`${session.title}${unread[session.id]?.seq ? ' (unread messages)' : ''}`}
+              aria-busy={isRunning}
+              aria-label={`${session.title}${session.parentSessionId ? ` · ${session.backend} subagent managed by ${session.parentBackend} ${session.parentTitle}` : ''}${unread[session.id]?.seq ? ' (unread messages)' : ''}`}
               aria-haspopup="menu"
               className="tab-main"
-              title={`${session.backend} · ${session.model} · ${session.effort}`}
+              title={`${session.parentSessionId ? `${session.parentBackend} → ${session.backend} · Managed by ${session.parentTitle} · ` : ''}${session.backend} · ${session.model} · ${session.effort}`}
               onClick={() => {
                 setActive(workspaceId, session.id)
                 onSelect()
@@ -127,7 +128,20 @@ export function SessionTabs({
                 setMenu({ session, x: rect.left, y: rect.bottom })
               }}
             >
-              {isRunning && !hasLogo ? (
+              {session.parentSessionId ? (
+                <span className="tab-agent-pair" aria-hidden="true">
+                  <span className="tab-agent-parent">
+                    <span className="tab-backend-mark" data-backend={session.parentBackend} />
+                  </span>
+                  <span className="tab-agent-child">
+                    <span
+                      className="tab-backend-mark"
+                      data-backend={session.backend}
+                      data-running={isRunning}
+                    />
+                  </span>
+                </span>
+              ) : isRunning && !hasLogo ? (
                 <SessionActivityIndicator />
               ) : (
                 <span
@@ -142,7 +156,7 @@ export function SessionTabs({
               )}
               <span className="tab-label">{session.title}</span>
             </button>
-            {!readOnly && (
+            {!readOnly && !session.parentSessionId && (
               <button
                 type="button"
                 className="tab-close"
@@ -195,7 +209,11 @@ export function SessionTabs({
           )
             .filter(
               ([label]) =>
-                (!readOnly || label === 'View instructions') && (!botWorkspace || label !== 'Fork session')
+                (!readOnly || label === 'View instructions') &&
+                (!botWorkspace || label !== 'Fork session') &&
+                (!menu.session.parentSessionId ||
+                  label === 'View instructions' ||
+                  label === 'Export as Markdown')
             )
             .map(([label, run]) => (
               <button

@@ -94,7 +94,13 @@ fun ConversationScreen(store: AppStore, state: AppState, workspaceId: String, se
             }
         },
         bottomBar = {
-            if (workspace != null) Composer(store, state, workspace, sessionId, running)
+            if (session == null) {
+                // Wait for ownership metadata before offering any input.
+            } else if (session.parentSessionId != null) {
+                TextButton(onClick = { store.push(Screen.Conversation(session.parentWorkspaceId ?: workspaceId, session.parentSessionId)) }) {
+                    Text("Managed by ${session.parentTitle ?: "parent session"}")
+                }
+            } else if (workspace != null) Composer(store, state, workspace, sessionId, running)
         },
     ) { padding ->
         Transcript(store, state, view, workspace, sessionId, running, Modifier.padding(padding))
@@ -112,6 +118,7 @@ private fun Transcript(
     modifier: Modifier,
 ) {
     val listState = rememberLazyListState()
+    val managed = state.data.session(workspace?.id ?: "", sessionId)?.parentSessionId != null
     val scope = rememberCoroutineScope()
     // Ordinary answers belong to this conversation, not to a recycled lazy-list card.
     val questionDrafts = remember(sessionId) { mutableStateMapOf<String, Map<String, QuestionForm>>() }
@@ -160,8 +167,8 @@ private fun Transcript(
                         )
                         is TranscriptItem.Question -> QuestionCard(
                             item = item,
-                            canAnswer = workspace?.canControl == true && state.connected,
-                            viewOnly = workspace?.canControl == false,
+                            canAnswer = workspace?.canControl == true && !managed && state.connected,
+                            viewOnly = workspace?.canControl == false || managed,
                             busy = item.request.requestId in state.data.answering,
                             submitted = item.request.requestId in state.data.submitted,
                             draft = questionDrafts[item.request.requestId].orEmpty(),
@@ -215,6 +222,13 @@ private fun Transcript(
 
 @Composable
 private fun UserBubble(item: TranscriptItem.User) {
+    if (item.sourceLabel != null) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(item.sourceLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SelectionContainer { Text(item.text, style = MaterialTheme.typography.bodyLarge) }
+        }
+        return
+    }
     Box(Modifier.fillMaxWidth().padding(start = 40.dp), contentAlignment = Alignment.CenterEnd) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainer,

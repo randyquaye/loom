@@ -54,6 +54,7 @@ const loading = new Map<string, Promise<void>>()
 /** Events beyond a gap stay here, including when a history request fails. */
 const waiting = new Map<string, Map<number, SequencedEvent>>()
 const workspaceEpochs = new Map<string, number>()
+const inventoryRequests = new Map<string, number>()
 const sessionEpochs = new Map<string, number>()
 const sessionWorkspaces = new Map<string, string>()
 const forgottenWorkspaces = new Set<string>()
@@ -224,19 +225,31 @@ export const useSessions = create<SessionsState>((set, get) => ({
 
   async load(workspaceId) {
     const epoch = workspaceEpoch(workspaceId)
+    const request = (inventoryRequests.get(workspaceId) ?? 0) + 1
+    inventoryRequests.set(workspaceId, request)
     const sessions = await window.loom.sessions.list(workspaceId)
-    if (workspaceEpoch(workspaceId) !== epoch) return
+    if (workspaceEpoch(workspaceId) !== epoch || inventoryRequests.get(workspaceId) !== request) return
     forgottenWorkspaces.delete(workspaceId)
     for (const session of sessions) {
       rememberSession(session)
       await loadHistory(session.id)
-      if (workspaceEpoch(workspaceId) !== epoch) return
+      if (workspaceEpoch(workspaceId) !== epoch || inventoryRequests.get(workspaceId) !== request) return
+    }
+    const unreadBySession = { ...get().unreadBySession }
+    for (const previous of get().sessionsByWorkspace[workspaceId] ?? []) {
+      if (!sessions.some((row) => row.id === previous.id))
+        unreadBySession[previous.id] = { workspaceId, seq: 0, eventId: 0 }
     }
     set({
+      unreadBySession,
       sessionsByWorkspace: { ...get().sessionsByWorkspace, [workspaceId]: sessions },
       activeSessionByWorkspace: {
         ...get().activeSessionByWorkspace,
-        [workspaceId]: get().activeSessionByWorkspace[workspaceId] ?? sessions[0]?.id ?? null
+        [workspaceId]:
+          get().activeSessionByWorkspace[workspaceId] === '' ||
+          sessions.some((row) => row.id === get().activeSessionByWorkspace[workspaceId])
+            ? get().activeSessionByWorkspace[workspaceId]!
+            : (sessions[0]?.id ?? null)
       }
     })
   },
@@ -284,10 +297,11 @@ export const useSessions = create<SessionsState>((set, get) => ({
     if (workspaceEpoch(workspaceId) !== epoch) return session
     forgottenWorkspaces.delete(workspaceId)
     rememberSession(session)
+    const rows = get().sessionsByWorkspace[workspaceId] ?? []
     set({
       sessionsByWorkspace: {
         ...get().sessionsByWorkspace,
-        [workspaceId]: [...(get().sessionsByWorkspace[workspaceId] ?? []), session]
+        [workspaceId]: rows.some((row) => row.id === session.id) ? rows : [...rows, session]
       },
       eventsBySession: { ...get().eventsBySession, [session.id]: [] },
       activeSessionByWorkspace: { ...get().activeSessionByWorkspace, [workspaceId]: session.id }
@@ -335,10 +349,11 @@ export const useSessions = create<SessionsState>((set, get) => ({
     if (workspaceEpoch(input.workspaceId) !== epoch) return row
     forgottenWorkspaces.delete(input.workspaceId)
     rememberSession(row)
+    const rows = get().sessionsByWorkspace[input.workspaceId] ?? []
     set({
       sessionsByWorkspace: {
         ...get().sessionsByWorkspace,
-        [input.workspaceId]: [...(get().sessionsByWorkspace[input.workspaceId] ?? []), row]
+        [input.workspaceId]: rows.some((session) => session.id === row.id) ? rows : [...rows, row]
       },
       activeSessionByWorkspace: { ...get().activeSessionByWorkspace, [input.workspaceId]: row.id }
     })
@@ -445,9 +460,21 @@ export function subscribeSessionEvents(shouldPlayCompletionSound?: (sessionId: s
       sessionsByWorkspace: Object.fromEntries(
         Object.entries(s.sessionsByWorkspace).map(([workspaceId, list]) => [
           workspaceId,
-          list.map((row) => (row.id === sessionId ? { ...row, title } : row))
+          list.map((row) =>
+            row.id === sessionId
+              ? { ...row, title }
+              : row.parentSessionId === sessionId
+                ? { ...row, parentTitle: title }
+                : row
+          )
         ])
       )
     }))
+  })
+  window.loom.onSessionsChanged?.(({ workspaceId }) => {
+    void useSessions
+      .getState()
+      .load(workspaceId)
+      .catch(() => {})
   })
 }

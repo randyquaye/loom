@@ -26,7 +26,8 @@ import {
   setLoomDataRoot,
   persistQueues,
   setQueueSink,
-  setTitleSink
+  setTitleSink,
+  setSessionChangedSink
 } from './sessions/service'
 import { sqliteQueueStore } from './sessions/queue-store'
 import { startLocalSessionMessaging } from './sessions/local-messaging'
@@ -72,6 +73,7 @@ function wireLiveUpdates(): void {
   setWorkspaceStateSink((push) => emit(WORKSPACE_STATE_CHANNEL, push))
   setQueueSink((push) => emit(SESSION_QUEUE_CHANNEL, push))
   setTitleSink((push) => emit(SESSION_TITLE_CHANNEL, push))
+  setSessionChangedSink((push) => emit('sessions:changed', push))
   setNotificationSink((notification) => emit(NOTIFICATION_CHANNEL, notification))
 }
 
@@ -208,7 +210,7 @@ if (!app.requestSingleInstanceLock()) {
       registerBackends(secrets)
       wireLiveUpdates()
       try {
-        stopLocalMessaging = await startLocalSessionMessaging(db)
+        stopLocalMessaging = await startLocalSessionMessaging(db, dataDir)
       } catch (error) {
         console.warn('[loom] Session messaging is unavailable:', error)
       }

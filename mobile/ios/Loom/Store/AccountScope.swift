@@ -179,6 +179,9 @@ final class AccountScope {
             power[push.workspaceId] = WorkspacePower(state: push.state, error: push.error)
         case "workspace:state":
             guard let push: WorkspaceStatePush = payload(frame) else { return }
+            if push.projectId != nil, workspace(push.workspaceId) == nil {
+                Task { await refreshInventory() }
+            }
             for (projectId, rows) in workspacesByProject {
                 guard let index = rows.firstIndex(where: { $0.id == push.workspaceId }) else { continue }
                 workspacesByProject[projectId]?[index].state = push.state
@@ -190,9 +193,14 @@ final class AccountScope {
         case "session:title":
             guard let push: SessionTitlePush = payload(frame) else { return }
             for (workspaceId, rows) in sessionsByWorkspace {
-                guard let index = rows.firstIndex(where: { $0.id == push.sessionId }) else { continue }
-                sessionsByWorkspace[workspaceId]?[index].title = push.title
+                for (index, row) in rows.enumerated() {
+                    if row.id == push.sessionId { sessionsByWorkspace[workspaceId]?[index].title = push.title }
+                    if row.parentSessionId == push.sessionId { sessionsByWorkspace[workspaceId]?[index].parentTitle = push.title }
+                }
             }
+        case "sessions:changed":
+            guard let push: WorkspaceInput = payload(frame) else { return }
+            Task { await loadSessions(workspaceId: push.workspaceId) }
         case "bots:changed":
             // A grant changed: what this person may see is whatever the runner lists now.
             guard let push: BotChangedPush = payload(frame), push.accessChanged else { return }
