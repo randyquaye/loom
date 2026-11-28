@@ -18,8 +18,7 @@ it('keeps the latest session inventory when an older refresh finishes loading hi
     createdAt: 0,
     closedAt: null,
     forkedFrom: null,
-    providerSessionId: null,
-    parentSessionId: 'parent'
+    providerSessionId: null
   }
   const list = vi.fn().mockResolvedValueOnce([child]).mockResolvedValueOnce([])
   const eventsAfter = vi.fn().mockReturnValue(history)

@@ -20,6 +20,11 @@ interface SessionsState {
   sessionsByWorkspace: Record<string, SessionRow[]>
   eventsBySession: Record<string, AgentEvent[]>
   activeSessionByWorkspace: Record<string, string | null>
+  childrenByParent: Record<string, SessionRow[]>
+  inspectedChildByParent: Record<string, string | null>
+  loadChildren(parent: SessionRow): Promise<void>
+  loadTranscript(sessionId: string): Promise<void>
+  inspectChild(parentId: string, childId: string | null): void
   modelsByBackend: Record<string, ModelDescriptor[]>
   /** Last catalog failure per backend; cleared when a retry starts. */
   modelErrorByBackend: Record<string, string>
@@ -55,6 +60,7 @@ const loading = new Map<string, Promise<void>>()
 const waiting = new Map<string, Map<number, SequencedEvent>>()
 const workspaceEpochs = new Map<string, number>()
 const inventoryRequests = new Map<string, number>()
+const childRequests = new Map<string, number>()
 const sessionEpochs = new Map<string, number>()
 const sessionWorkspaces = new Map<string, string>()
 const forgottenWorkspaces = new Set<string>()
@@ -171,6 +177,41 @@ export const useSessions = create<SessionsState>((set, get) => ({
   sessionsByWorkspace: {},
   eventsBySession: {},
   activeSessionByWorkspace: {},
+  childrenByParent: {},
+  inspectedChildByParent: {},
+  loadTranscript: loadHistory,
+  inspectChild(parentId, childId) {
+    if (childId && !get().childrenByParent[parentId]?.some((row) => row.id === childId)) return
+    set({ inspectedChildByParent: { ...get().inspectedChildByParent, [parentId]: childId } })
+  },
+  async loadChildren(parent) {
+    if (parent.parentSessionId) return
+    const epoch = workspaceEpoch(parent.workspaceId)
+    const request = (childRequests.get(parent.id) ?? 0) + 1
+    childRequests.set(parent.id, request)
+    const rows = await window.loom.sessions.list(parent.workspaceId, parent.id)
+    if (
+      workspaceEpoch(parent.workspaceId) !== epoch ||
+      childRequests.get(parent.id) !== request ||
+      !get().sessionsByWorkspace[parent.workspaceId]?.some((row) => row.id === parent.id)
+    )
+      return
+    const children = rows.filter((row) => row.parentSessionId === parent.id && !row.closedAt)
+    for (const row of children) rememberSession(row)
+    const selected = get().inspectedChildByParent[parent.id]
+    const unreadBySession = { ...get().unreadBySession }
+    for (const previous of get().childrenByParent[parent.id] ?? [])
+      if (!children.some((row) => row.id === previous.id))
+        unreadBySession[previous.id] = { workspaceId: previous.workspaceId, seq: 0, eventId: 0 }
+    set({
+      unreadBySession,
+      childrenByParent: { ...get().childrenByParent, [parent.id]: children },
+      inspectedChildByParent: {
+        ...get().inspectedChildByParent,
+        [parent.id]: children.some((row) => row.id === selected) ? selected! : null
+      }
+    })
+  },
   modelsByBackend: {},
   modelErrorByBackend: {},
 
@@ -188,6 +229,11 @@ export const useSessions = create<SessionsState>((set, get) => ({
     }
     for (const [sessionId, workspaceId] of sessionWorkspaces)
       if (workspaces.has(workspaceId)) sessions.add(sessionId)
+    const childrenByParent = Object.fromEntries(
+      Object.entries(state.childrenByParent)
+        .filter(([parentId]) => !sessions.has(parentId))
+        .map(([parentId, children]) => [parentId, children.filter((row) => !workspaces.has(row.workspaceId))])
+    )
     for (const [sessionId, value] of Object.entries(state.unreadBySession))
       if (workspaces.has(value.workspaceId)) sessions.add(sessionId)
     for (const [sessionId, workspaceId] of Object.entries(state.activity.bySession))
@@ -202,6 +248,12 @@ export const useSessions = create<SessionsState>((set, get) => ({
       sessionWorkspaces.delete(sessionId)
     }
     set({
+      childrenByParent,
+      inspectedChildByParent: Object.fromEntries(
+        Object.entries(state.inspectedChildByParent).filter(
+          ([parentId, childId]) => !sessions.has(parentId) && (!childId || !sessions.has(childId))
+        )
+      ),
       sessionsByWorkspace: Object.fromEntries(
         Object.entries(state.sessionsByWorkspace).filter(([id]) => !workspaces.has(id))
       ),
@@ -232,7 +284,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
     forgottenWorkspaces.delete(workspaceId)
     for (const session of sessions) {
       rememberSession(session)
-      await loadHistory(session.id)
+      if (!session.parentSessionId) await loadHistory(session.id)
       if (workspaceEpoch(workspaceId) !== epoch || inventoryRequests.get(workspaceId) !== request) return
     }
     const unreadBySession = { ...get().unreadBySession }
@@ -240,18 +292,37 @@ export const useSessions = create<SessionsState>((set, get) => ({
       if (!sessions.some((row) => row.id === previous.id))
         unreadBySession[previous.id] = { workspaceId, seq: 0, eventId: 0 }
     }
+    const parents = sessions.filter((row) => !row.parentSessionId)
+    const removedParents = new Set(
+      (get().sessionsByWorkspace[workspaceId] ?? [])
+        .filter((row) => !row.parentSessionId && !parents.some((parent) => parent.id === row.id))
+        .map((row) => row.id)
+    )
+    for (const parentId of removedParents)
+      for (const child of get().childrenByParent[parentId] ?? [])
+        unreadBySession[child.id] = { workspaceId: child.workspaceId, seq: 0, eventId: 0 }
     set({
       unreadBySession,
+      childrenByParent: Object.fromEntries(
+        Object.entries(get().childrenByParent).filter(([id]) => !removedParents.has(id))
+      ),
+      inspectedChildByParent: Object.fromEntries(
+        Object.entries(get().inspectedChildByParent).filter(([id]) => !removedParents.has(id))
+      ),
       sessionsByWorkspace: { ...get().sessionsByWorkspace, [workspaceId]: sessions },
       activeSessionByWorkspace: {
         ...get().activeSessionByWorkspace,
         [workspaceId]:
           get().activeSessionByWorkspace[workspaceId] === '' ||
-          sessions.some((row) => row.id === get().activeSessionByWorkspace[workspaceId])
+          parents.some((row) => row.id === get().activeSessionByWorkspace[workspaceId])
             ? get().activeSessionByWorkspace[workspaceId]!
-            : (sessions[0]?.id ?? null)
+            : (parents[0]?.id ?? null)
       }
     })
+    for (const parent of parents)
+      void get()
+        .loadChildren(parent)
+        .catch(() => {})
   },
 
   async catchUp() {
@@ -324,18 +395,28 @@ export const useSessions = create<SessionsState>((set, get) => ({
     await window.loom.sessions.close(sessionId)
     if (workspaceEpoch(workspaceId) !== epoch) return
     const list = get().sessionsByWorkspace[workspaceId] ?? []
-    const index = list.findIndex((s) => s.id === sessionId)
     const remaining = list.filter((s) => s.id !== sessionId)
     const wasActive = get().activeSessionByWorkspace[workspaceId] === sessionId
     // '' is the compose sentinel: no sessions left means the composer starts a fresh one.
-    const nextActive = (remaining[index] ?? remaining[index - 1])?.id ?? ''
+    const parents = remaining.filter((row) => !row.parentSessionId)
+    const parentIndex = list.filter((row) => !row.parentSessionId).findIndex((row) => row.id === sessionId)
+    const nextActive = (parents[parentIndex] ?? parents[parentIndex - 1])?.id ?? ''
     const eventsBySession = { ...get().eventsBySession }
     delete eventsBySession[sessionId]
     loaded.delete(sessionId)
     lastSeq.delete(sessionId)
+    const unreadBySession = { ...get().unreadBySession, [sessionId]: { workspaceId, seq: 0, eventId: 0 } }
+    for (const child of get().childrenByParent[sessionId] ?? [])
+      unreadBySession[child.id] = { workspaceId: child.workspaceId, seq: 0, eventId: 0 }
     set({
       sessionsByWorkspace: { ...get().sessionsByWorkspace, [workspaceId]: remaining },
-      unreadBySession: { ...get().unreadBySession, [sessionId]: { workspaceId, seq: 0, eventId: 0 } },
+      childrenByParent: Object.fromEntries(
+        Object.entries(get().childrenByParent).filter(([id]) => id !== sessionId)
+      ),
+      inspectedChildByParent: Object.fromEntries(
+        Object.entries(get().inspectedChildByParent).filter(([id]) => id !== sessionId)
+      ),
+      unreadBySession,
       eventsBySession,
       activeSessionByWorkspace: wasActive
         ? { ...get().activeSessionByWorkspace, [workspaceId]: nextActive }
@@ -383,6 +464,15 @@ export const useSessions = create<SessionsState>((set, get) => ({
 
   setActive(workspaceId, sessionId) {
     if (forgottenWorkspaces.has(workspaceId)) return
+    const session =
+      get().sessionsByWorkspace[workspaceId]?.find((row) => row.id === sessionId) ??
+      Object.values(get().childrenByParent)
+        .flat()
+        .find((row) => row.id === sessionId)
+    if (session?.parentSessionId) {
+      if (session.parentWorkspaceId) get().setActive(session.parentWorkspaceId, session.parentSessionId)
+      return
+    }
     set({ activeSessionByWorkspace: { ...get().activeSessionByWorkspace, [workspaceId]: sessionId } })
   }
 }))
@@ -457,6 +547,18 @@ export function subscribeSessionEvents(shouldPlayCompletionSound?: (sessionId: s
   // Titles arrive after the first prompt: an excerpt first, then the model's own name.
   window.loom.onSessionTitle(({ sessionId, title }) => {
     useSessions.setState((s) => ({
+      childrenByParent: Object.fromEntries(
+        Object.entries(s.childrenByParent).map(([parentId, rows]) => [
+          parentId,
+          rows.map((row) =>
+            row.id === sessionId
+              ? { ...row, title }
+              : row.parentSessionId === sessionId
+                ? { ...row, parentTitle: title }
+                : row
+          )
+        ])
+      ),
       sessionsByWorkspace: Object.fromEntries(
         Object.entries(s.sessionsByWorkspace).map(([workspaceId, list]) => [
           workspaceId,
@@ -476,5 +578,12 @@ export function subscribeSessionEvents(shouldPlayCompletionSound?: (sessionId: s
       .getState()
       .load(workspaceId)
       .catch(() => {})
+    for (const rows of Object.values(useSessions.getState().sessionsByWorkspace))
+      for (const parent of rows)
+        if (!parent.parentSessionId && parent.workspaceId !== workspaceId)
+          void useSessions
+            .getState()
+            .loadChildren(parent)
+            .catch(() => {})
   })
 }

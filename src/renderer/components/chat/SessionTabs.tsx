@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { SessionRow } from '../../../shared/ipc-contract'
 import { MAX_SESSIONS_PER_WORKSPACE } from '../../../shared/limits'
 import type { Effort } from '../../../shared/models'
@@ -9,6 +9,7 @@ import { ContextMenu } from '../ui/ContextMenu'
 import { useToasts } from '../ui/Toast'
 import { RecentChats } from './RecentChats'
 import { SessionInstructions } from './SessionInstructions'
+import { SubagentMenu } from './SubagentMenu'
 import './flow.css'
 
 /**
@@ -36,6 +37,7 @@ export function SessionTabs({
   const sessions = useSessions((s) => s.sessionsByWorkspace[workspaceId]) ?? []
   const running = useSessions((s) => s.activity.bySession)
   const unread = useSessions((s) => s.unreadBySession)
+  const childrenByParent = useSessions((s) => s.childrenByParent)
   const activeId = useSessions((s) => s.activeSessionByWorkspace[workspaceId] ?? null)
   const setActive = useSessions((s) => s.setActive)
   const closeSession = useSessions((s) => s.close)
@@ -43,9 +45,28 @@ export function SessionTabs({
   const openNewSession = useUi((s) => s.openNewSession)
   const atCap = sessions.length >= MAX_SESSIONS_PER_WORKSPACE
   const drafting =
-    !readOnly && !botWorkspace && (activeId === '' || (activeId === null && sessions.length === 0))
+    !readOnly &&
+    !botWorkspace &&
+    (activeId === '' || (activeId === null && sessions.every((row) => !!row.parentSessionId)))
   const [menu, setMenu] = useState<{ session: SessionRow; x: number; y: number } | null>(null)
   const [instructionsSession, setInstructionsSession] = useState<SessionRow | null>(null)
+  const [childMenu, setChildMenu] = useState<{
+    parent: SessionRow
+    anchor: HTMLElement
+    keyboard: boolean
+  } | null>(null)
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const cancelHover = useCallback(() => clearTimeout(hoverTimer.current), [])
+  const closeChildren = useCallback(() => {
+    clearTimeout(hoverTimer.current)
+    setChildMenu(null)
+  }, [])
+  const leaveChildren = useCallback(() => {
+    if (childMenu?.keyboard) return
+    clearTimeout(hoverTimer.current)
+    hoverTimer.current = setTimeout(closeChildren, 180)
+  }, [childMenu?.keyboard, closeChildren])
+  useEffect(() => () => clearTimeout(hoverTimer.current), [])
   const tabsRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     tabsRef.current?.querySelector('[role="tab"][aria-selected="true"]')?.scrollIntoView({
@@ -85,6 +106,7 @@ export function SessionTabs({
       .then(async (row) => {
         await useSessions.getState().load(workspaceId)
         useSessions.getState().setActive(workspaceId, row.id)
+        onSelect()
         push('Forked session')
       })
       .catch((err: unknown) => push(`Fork failed: ${String(err)}`, 'err'))
@@ -92,84 +114,120 @@ export function SessionTabs({
 
   return (
     <div ref={tabsRef} className="tabs session-tabs" role="tablist" aria-label="Sessions">
-      {sessions.map((session) => {
-        const on = chatShown && session.id === activeId
-        const isRunning = running[session.id] !== undefined
-        const hasLogo = session.backend === 'claude' || session.backend === 'codex'
-        return (
-          // The wrapper carries the tab chrome so the close button is a sibling, not a nested button.
-          <div
-            key={session.id}
-            className={`tab session-tab${on ? ' tab-on' : ''}`}
-            data-unread={(unread[session.id]?.seq ?? 0) > 0}
-            role="presentation"
-            onContextMenu={(e) => {
-              e.preventDefault()
-              setMenu({ session, x: e.clientX, y: e.clientY })
-            }}
-          >
-            <button
-              role="tab"
-              aria-selected={on}
-              aria-busy={isRunning}
-              aria-label={`${session.title}${session.parentSessionId ? ` · ${session.backend} subagent managed by ${session.parentBackend} ${session.parentTitle}` : ''}${unread[session.id]?.seq ? ' (unread messages)' : ''}`}
-              aria-haspopup="menu"
-              className="tab-main"
-              title={`${session.parentSessionId ? `${session.parentBackend} → ${session.backend} · Managed by ${session.parentTitle} · ` : ''}${session.backend} · ${session.model} · ${session.effort}`}
-              onClick={() => {
-                setActive(workspaceId, session.id)
-                onSelect()
+      {sessions
+        .filter((session) => !session.parentSessionId)
+        .map((session) => {
+          const on = chatShown && session.id === activeId
+          const isRunning = running[session.id] !== undefined
+          const hasLogo = session.backend === 'claude' || session.backend === 'codex'
+          const children = childrenByParent[session.id] ?? []
+          const childUnread = children.some((child) => (unread[child.id]?.seq ?? 0) > 0)
+          return (
+            // The wrapper carries the tab chrome so the close button is a sibling, not a nested button.
+            <div
+              key={session.id}
+              className={`tab session-tab${on ? ' tab-on' : ''}`}
+              data-unread={(unread[session.id]?.seq ?? 0) > 0 || childUnread}
+              data-has-subagents={children.length > 0}
+              role="presentation"
+              onMouseEnter={(event) => {
+                cancelHover()
+                if (childMenu?.keyboard) return
+                const anchor = event.currentTarget
+                hoverTimer.current = setTimeout(
+                  () => setChildMenu({ parent: session, anchor, keyboard: false }),
+                  220
+                )
               }}
-              onKeyDown={(e) => {
-                if (e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) return
-                // Also suppresses the contextmenu event the key would fire, so the menu opens once.
+              onMouseLeave={leaveChildren}
+              onContextMenu={(e) => {
                 e.preventDefault()
-                const rect = e.currentTarget.getBoundingClientRect()
-                setMenu({ session, x: rect.left, y: rect.bottom })
+                closeChildren()
+                setMenu({ session, x: e.clientX, y: e.clientY })
               }}
             >
-              {session.parentSessionId ? (
-                <span className="tab-agent-pair" aria-hidden="true">
-                  <span className="tab-agent-parent">
-                    <span className="tab-backend-mark" data-backend={session.parentBackend} />
-                  </span>
-                  <span className="tab-agent-child">
-                    <span
-                      className="tab-backend-mark"
-                      data-backend={session.backend}
-                      data-running={isRunning}
-                    />
-                  </span>
-                </span>
-              ) : isRunning && !hasLogo ? (
-                <SessionActivityIndicator />
-              ) : (
-                <span
-                  className="tab-backend-mark"
-                  data-backend={session.backend}
-                  data-running={isRunning}
-                  role={isRunning ? 'img' : undefined}
-                  aria-label={isRunning ? 'Session running' : undefined}
-                  aria-hidden={isRunning ? undefined : true}
-                  title={isRunning ? 'Session running' : undefined}
-                />
-              )}
-              <span className="tab-label">{session.title}</span>
-            </button>
-            {!readOnly && !session.parentSessionId && (
               <button
-                type="button"
-                className="tab-close"
-                aria-label={`Close ${session.title}`}
-                title="Close session"
-                onClick={() => closeTab(session)}
+                role="tab"
+                aria-selected={on}
+                aria-busy={isRunning}
+                aria-label={`${session.title}${unread[session.id]?.seq ? ' (unread messages)' : ''}`}
+                aria-haspopup="menu"
+                className="tab-main"
+                title={`${session.backend} · ${session.model} · ${session.effort}`}
+                onClick={() => {
+                  setActive(workspaceId, session.id)
+                  onSelect()
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) return
+                  // Also suppresses the contextmenu event the key would fire, so the menu opens once.
+                  e.preventDefault()
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  setMenu({ session, x: rect.left, y: rect.bottom })
+                }}
               >
-                ×
+                {isRunning && !hasLogo ? (
+                  <SessionActivityIndicator />
+                ) : (
+                  <span
+                    className="tab-backend-mark"
+                    data-backend={session.backend}
+                    data-running={isRunning}
+                    role={isRunning ? 'img' : undefined}
+                    aria-label={isRunning ? 'Session running' : undefined}
+                    aria-hidden={isRunning ? undefined : true}
+                    title={isRunning ? 'Session running' : undefined}
+                  />
+                )}
+                <span className="tab-label">{session.title}</span>
               </button>
-            )}
-          </div>
-        )
-      })}
+              {children.length > 0 && (
+                <button
+                  type="button"
+                  className="tab-subagents"
+                  aria-label={`Show subagents for ${session.title}`}
+                  aria-haspopup="menu"
+                  aria-expanded={childMenu?.parent.id === session.id}
+                  data-unread={childUnread}
+                  onClick={(event) => {
+                    cancelHover()
+                    if (childMenu?.parent.id === session.id && childMenu.keyboard) closeChildren()
+                    else
+                      setChildMenu({
+                        parent: session,
+                        anchor: event.currentTarget.parentElement!,
+                        keyboard: true
+                      })
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'ArrowDown') return
+                    event.preventDefault()
+                    cancelHover()
+                    setChildMenu({
+                      parent: session,
+                      anchor: event.currentTarget.parentElement!,
+                      keyboard: true
+                    })
+                  }}
+                >
+                  {children.length}
+                  <span aria-hidden="true">⌄</span>
+                </button>
+              )}
+              {!readOnly && !session.parentSessionId && (
+                <button
+                  type="button"
+                  className="tab-close"
+                  aria-label={`Close ${session.title}`}
+                  title="Close session"
+                  onClick={() => closeTab(session)}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )
+        })}
       {drafting && (
         <button
           role="tab"
@@ -197,6 +255,16 @@ export function SessionTabs({
       {!readOnly && (
         <RecentChats key={workspaceId} workspaceId={workspaceId} atCap={atCap} onSelect={onSelect} />
       )}
+      {childMenu && childrenByParent[childMenu.parent.id]?.length ? (
+        <SubagentMenu
+          key={childMenu.parent.id}
+          {...childMenu}
+          onClose={closeChildren}
+          onEnter={cancelHover}
+          onLeave={leaveChildren}
+          onSelect={onSelect}
+        />
+      ) : null}
       {menu !== null && (
         <ContextMenu key={`${menu.session.id}:${menu.x}:${menu.y}`} x={menu.x} y={menu.y} onClose={closeMenu}>
           {(

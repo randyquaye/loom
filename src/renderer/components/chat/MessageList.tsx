@@ -220,6 +220,7 @@ export function MessageList({
                 key={segment.key}
                 origin={segment.block.delegation}
                 text={segment.block.text}
+                workspaceId={workspaceId}
               />
             )
           if (segment.block.peer === undefined)

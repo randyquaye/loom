@@ -26,7 +26,9 @@ export function registerSessionsIpc(deps: IpcDeps): void {
   handle('sessions:activity', () => sessionActivity())
   handle('sessions:unread', () => unreadSessions(deps.db))
   handle('sessions:markRead', ({ sessionId, seq }) => markSessionRead(deps.db, sessionId, seq))
-  handle('sessions:list', ({ workspaceId }) => listSessions(deps.db, workspaceId))
+  handle('sessions:list', ({ workspaceId, parentSessionId }) =>
+    listSessions(deps.db, workspaceId, parentSessionId)
+  )
   handle('sessions:create', (input) => createSession(deps.db, input))
   handle('sessions:send', ({ sessionId, text, attachments }) =>
     sendTurn(deps.db, sessionId, text, attachments, [deps.dataRoot])

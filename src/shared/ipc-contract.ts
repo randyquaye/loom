@@ -486,7 +486,7 @@ export interface IpcContract {
   'git:restoreCheckpoint': { in: { workspaceId: string; id: string }; out: void }
   'git:diffCheckpoint': { in: { workspaceId: string; id: string }; out: string }
 
-  'sessions:list': { in: { workspaceId: string }; out: SessionRow[] }
+  'sessions:list': { in: { workspaceId: string; parentSessionId?: string | undefined }; out: SessionRow[] }
   'sessions:activity': { in: void; out: SessionActivity }
   'sessions:unread': { in: void; out: Record<string, SessionUnread> }
   'sessions:markRead': { in: { sessionId: string; seq: number }; out: void }
@@ -753,7 +753,7 @@ export const ipcSchemas = {
   'git:saveCheckpoint': z.object({ workspaceId: id, label: z.string().min(1).max(200) }),
   'git:restoreCheckpoint': z.object({ workspaceId: id, id: checkpointId }),
   'git:diffCheckpoint': z.object({ workspaceId: id, id: checkpointId }),
-  'sessions:list': z.object({ workspaceId: id }),
+  'sessions:list': z.object({ workspaceId: id, parentSessionId: id.optional() }),
   'sessions:create': z.object({
     workspaceId: id,
     backend,
@@ -1079,7 +1079,7 @@ export interface LoomApi {
     activity(): Promise<SessionActivity>
     unread(): Promise<Record<string, SessionUnread>>
     markRead(sessionId: string, seq: number): Promise<void>
-    list(workspaceId: string): Promise<SessionRow[]>
+    list(workspaceId: string, parentSessionId?: string): Promise<SessionRow[]>
     create(input: SessionCreateInput): Promise<SessionRow>
     send(sessionId: string, text: string, attachments?: string[]): Promise<void>
     steer(sessionId: string, text: string, attachments?: string[]): Promise<void>

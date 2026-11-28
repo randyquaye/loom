@@ -167,6 +167,7 @@
 }
 
 .chat-peer > summary {
+  color: var(--text-interaction);
   display: flex;
   align-items: center;
   gap: var(--s-2);
@@ -206,6 +207,10 @@
   text-decoration: underline;
 }
 
+.chat-peer > summary .chat-peer-source {
+  text-decoration: none;
+}
+
 .chat-peer-content {
   margin-top: var(--s-2);
   padding-left: var(--s-4);
@@ -226,7 +231,7 @@
 
 .chat-peer-body {
   margin-top: var(--s-3);
-  white-space: pre-wrap;
+  color: var(--text);
   overflow-wrap: anywhere;
 }
 

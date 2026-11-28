@@ -336,11 +336,14 @@ export function registerRunnerHandlers(deps: IpcDeps, options: RunnerHandlerOpti
     const signed = signedIn(caller)
     return options.access.activityFor(signed.userId, sessionActivity(), signed.capabilities)
   })
-  handle('sessions:list', ({ workspaceId }, caller) =>
-    listSessions(db, workspaceId).filter(
-      (row) => !row.parentSessionId || supportsSubagents(caller?.capabilities)
+  handle('sessions:list', ({ workspaceId, parentSessionId }, caller) => {
+    const signed = signedIn(caller)
+    return listSessions(db, workspaceId, parentSessionId).filter(
+      (row) =>
+        (!row.parentSessionId || supportsSubagents(signed.capabilities)) &&
+        options.access.mayViewWorkspace(signed.userId, row.workspaceId, signed.capabilities)
     )
-  )
+  })
   handle('sessions:closed', ({ workspaceId }, caller) =>
     closedSessions(db, workspaceId).filter(
       (row) => !row.parentSessionId || supportsSubagents(caller?.capabilities)

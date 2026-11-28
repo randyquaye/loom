@@ -99,7 +99,7 @@ interface UiState {
   addAttachment(sessionId: string, path: string): void
   removeAttachment(sessionId: string, index: number): void
   clearAttachments(sessionId: string): void
-  navigate(route: Route): void
+  navigate(route: Route, workspacePane?: 'chat' | 'viewer' | 'terminal'): void
   leaveSettings(): void
   openAddProject(): void
   /** null opens the modal prompt-first with no project chosen yet. */
@@ -188,7 +188,7 @@ export const useUi = create<UiState>((set, get) => ({
       delete attachmentsBySession[sessionId]
       return { attachmentsBySession }
     }),
-  navigate: (route) =>
+  navigate: (route, workspacePane = 'chat') =>
     set((state) => {
       const enteringSettings = route.name === 'settings' && state.route.name !== 'settings'
       let settingsLocation = state.settingsLocation
@@ -201,6 +201,7 @@ export const useUi = create<UiState>((set, get) => ({
       }
       return {
         route,
+        ...(route.name === 'workspace' ? { workspacePane } : {}),
         settingsLocation,
         settingsReturnRoute:
           route.name === 'settings' && state.route.name !== 'settings'
@@ -237,7 +238,12 @@ export const useUi = create<UiState>((set, get) => ({
   openNewSession: (workspaceId) => {
     // Sessions start from the composer's model picker now; the empty-sentinel
     // active id puts the workspace into compose mode.
-    set({ modals: CLOSED, paletteOpen: false, route: { name: 'workspace', workspaceId } })
+    set({
+      modals: CLOSED,
+      paletteOpen: false,
+      route: { name: 'workspace', workspaceId },
+      workspacePane: 'chat'
+    })
     useSessions.getState().setActive(workspaceId, '')
   },
   closeModals: () => set({ modals: CLOSED }),

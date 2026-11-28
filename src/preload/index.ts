@@ -151,7 +151,8 @@ const api: LoomApi = {
     activity: () => invoke('sessions:activity', undefined),
     unread: () => invoke('sessions:unread', undefined),
     markRead: (sessionId, seq) => invoke('sessions:markRead', { sessionId, seq }),
-    list: (workspaceId) => invoke('sessions:list', { workspaceId }),
+    list: (workspaceId, parentSessionId) =>
+      invoke('sessions:list', { workspaceId, ...(parentSessionId ? { parentSessionId } : {}) }),
     create: (input) => invoke('sessions:create', input),
     send: (sessionId, text, attachments) =>
       invoke('sessions:send', { sessionId, text, attachments: attachments ?? [] }),

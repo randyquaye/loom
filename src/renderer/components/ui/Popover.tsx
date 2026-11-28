@@ -19,7 +19,9 @@ export function Popover({
   children,
   align = 'left',
   className,
-  anchorRef
+  anchorRef,
+  autoFocus = true,
+  ariaLabel
 }: {
   open: boolean
   onClose: () => void
@@ -28,6 +30,8 @@ export function Popover({
   className?: string
   /** The trigger: presses on it toggle the menu themselves, so they are not outside clicks. */
   anchorRef?: RefObject<HTMLElement | null>
+  autoFocus?: boolean
+  ariaLabel?: string
 }) {
   const ref = useRef<HTMLDivElement>(null)
 
@@ -53,19 +57,19 @@ export function Popover({
   }, [open, onClose, anchorRef])
 
   useEffect(() => {
-    if (!open) return
+    if (!open || !autoFocus) return
     let opener: Element | null = null
     // Deferred a frame: an enclosing Modal autofocuses after its children's effects have run.
     const frame = requestAnimationFrame(() => {
       opener = document.activeElement
-      ref.current?.querySelector<HTMLElement>(ITEMS)?.focus()
+      ref.current?.querySelector<HTMLElement>(ITEMS)?.focus({ preventScroll: true })
     })
     return () => {
       cancelAnimationFrame(frame)
       const lost = document.activeElement === null || document.activeElement === document.body
       if (lost && opener instanceof HTMLElement && opener.isConnected) opener.focus()
     }
-  }, [open])
+  }, [open, autoFocus])
 
   function onKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
     if (e.key === 'Tab') {
@@ -94,6 +98,7 @@ export function Popover({
       ref={ref}
       className={`popover elevated popover-${align}${className === undefined ? '' : ` ${className}`}`}
       role="menu"
+      aria-label={ariaLabel}
       onKeyDown={onKeyDown}
     >
       {children}
