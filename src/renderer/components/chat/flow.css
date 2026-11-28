@@ -198,14 +198,20 @@ body[data-modality='keyboard'] .workspace-topbar button:focus-visible {
 }
 
 .tab-subagents {
-  order: 1;
   display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 2px;
+  justify-content: center;
   align-self: center;
-  padding: 2px;
+  width: calc(var(--s-4) + 2px);
+  height: calc(var(--s-4) + 2px);
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
   color: var(--text-muted);
-  font-size: var(--fs-xs);
+  font-size: calc(var(--fs-xs) - 2px);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 .tab-subagents:hover,
@@ -215,6 +221,7 @@ body[data-modality='keyboard'] .workspace-topbar button:focus-visible {
   background: none;
   box-shadow: none;
   outline: none;
+  border-color: currentColor;
   color: var(--text-interaction);
 }
 

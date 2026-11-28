@@ -29,7 +29,7 @@ import {
   closeOwnedSessionRow,
   createSession,
   listSessions,
-  receiveSessionMessage,
+  receiveSubagentMessage,
   sendNow,
   sendTurn,
   sessionActivity,
@@ -45,6 +45,7 @@ const inputSchema = z.strictObject({
     'spawn',
     'list',
     'status',
+    'wait',
     'send',
     'steer',
     'interrupt',
@@ -55,6 +56,7 @@ const inputSchema = z.strictObject({
   ]),
   id: z.uuid().optional(),
   to: z.string().min(1).max(128).optional(),
+  timeoutMs: z.number().int().min(0).max(25_000).optional(),
   backend: z.enum(['claude', 'codex']).optional(),
   model: z.string().min(1).max(200).optional(),
   effort: z.enum(EFFORTS).optional(),
@@ -96,11 +98,17 @@ interface Options {
   url(sessionId: string): string | undefined
   isAdmitted(ownerId: string | null): boolean
 }
+interface OutboxEntry {
+  id: string
+  parent_id: string
+  payload: string
+}
 
 /** Owns delegation policy; provider processes and transcripts stay in the session service. */
 export function createSessionSubagents(options: Options) {
   const { db } = options
   const credentials = new Map<string, string>()
+  const deliveringParents = new Set<string>()
   let scheduled = false
   let flushAgain = false
   const pendingQuestions: Array<{ parent: string; event: AgentEvent }> = []
@@ -220,7 +228,7 @@ export function createSessionSubagents(options: Options) {
     )
   }
   function recordEvent(id: string, event: AgentEvent): void {
-    if (event.type === 'user.text') {
+    if (event.type === 'user.text' || event.type === 'user.steer') {
       if (event.delegation?.kind === 'instruction')
         db.prepare("UPDATE subagent_requests SET state='running' WHERE id=? AND state='queued'").run(
           event.delegation.requestId
@@ -229,7 +237,7 @@ export function createSessionSubagents(options: Options) {
         db.prepare('UPDATE sessions SET delegation_continuations=delegation_continuations+1 WHERE id=?').run(
           id
         )
-      else if (event.delegation === undefined && event.peer === undefined)
+      else if (event.type === 'user.text' && event.peer === undefined)
         db.prepare('UPDATE sessions SET delegation_continuations=0 WHERE id=?').run(id)
       return
     }
@@ -341,64 +349,58 @@ export function createSessionSubagents(options: Options) {
         /* Retained in child history. */
       }
     }
-    const rows = db.prepare('SELECT * FROM subagent_outbox ORDER BY rowid').all() as Array<{
-      id: string
-      parent_id: string
-      payload: string
-    }>
+    const rows = db.prepare('SELECT * FROM subagent_outbox ORDER BY rowid').all() as OutboxEntry[]
     const groups = new Map<string, typeof rows>()
     for (const row of rows) groups.set(row.parent_id, [...(groups.get(row.parent_id) ?? []), row])
     for (const [parent, entries] of groups) {
-      try {
-        endpoint(parent)
-        const count = (
-          db.prepare('SELECT delegation_continuations AS n FROM sessions WHERE id=?').get(parent) as {
-            n: number
-          }
-        ).n
-        if (paused(parent) || count >= 32 || sessionQueue(parent).length >= 50) continue
-        const deliverable: typeof entries = []
-        const inputs: PreparedTurn[] = []
-        let batchChars = 0
-        for (const entry of entries) {
-          try {
-            let input = JSON.parse(entry.payload) as PreparedTurn
-            assertDelivery(parent, input.delegation!)
-            if (input.text.length > 12_000) {
-              const workspace = getWorkspaceOrThrow(db, endpoint(parent).workspace_id)
-              const artifact = await writeAttachment(
-                workspace.worktreePath,
-                `subagent-${entry.id}.md`,
-                input.text
-              )
-              const preview = `${input.text.slice(0, 2000)}\n\nFull subagent output: ${artifact}\nUse loom subagent status --to ${input.delegation!.childSessionId} if the artifact is unavailable.`
-              input = { ...input, text: preview, displayText: preview }
-            }
-            assertDelivery(parent, input.delegation!)
-            if (inputs.length > 0 && batchChars + input.text.length > 12_000) break
-            deliverable.push(entry)
-            inputs.push(input)
-            batchChars += input.text.length
-          } catch {
-            /* A revoked child cannot contribute to another child's result batch. */
-          }
-        }
-        if (inputs.length === 0 || paused(parent) || !canContinue(parent)) continue
-        const input: PreparedTurn = {
-          ...inputs[0]!,
-          text: inputs.map((entry) => entry.text).join('\n\n'),
-          displayText: inputs.map((entry) => entry.displayText).join('\n\n')
-        }
-        for (const prepared of inputs) assertDelivery(parent, prepared.delegation!)
-        db.transaction(() => {
-          beginDelivery(db, parent, input, 'send')
-          for (const row of deliverable) db.prepare('DELETE FROM subagent_outbox WHERE id=?').run(row.id)
-        })()
-        receiveSessionMessage(db, parent, input)
-      } catch {
-        /* Authority or runtime is unavailable; retain results for review. */
-      }
+      if (deliveringParents.has(parent)) continue
+      deliveringParents.add(parent)
+      void deliverParentOutbox(parent, entries).then((progressed) => {
+        deliveringParents.delete(parent)
+        if (progressed) flush()
+      })
     }
+  }
+  async function deliverParentOutbox(parent: string, entries: OutboxEntry[]): Promise<boolean> {
+    let progressed = false
+    try {
+      endpoint(parent)
+      const count = (
+        db.prepare('SELECT delegation_continuations AS n FROM sessions WHERE id=?').get(parent) as {
+          n: number
+        }
+      ).n
+      if (paused(parent) || count >= 32 || sessionQueue(parent).length >= 50) return false
+      for (const entry of entries) {
+        try {
+          let input = JSON.parse(entry.payload) as PreparedTurn
+          assertDelivery(parent, input.delegation!)
+          if (input.text.length > 12_000) {
+            const workspace = getWorkspaceOrThrow(db, endpoint(parent).workspace_id)
+            const artifact = await writeAttachment(
+              workspace.worktreePath,
+              `subagent-${entry.id}.md`,
+              input.text
+            )
+            const preview = `${input.text.slice(0, 2000)}\n\nFull subagent output: ${artifact}\nUse loom subagent status --to ${input.delegation!.childSessionId} if the artifact is unavailable.`
+            input = { ...input, text: preview, displayText: preview }
+          }
+          assertDelivery(parent, input.delegation!)
+          if (!canContinue(parent) || sessionQueue(parent).length >= 50) break
+          db.transaction(() => {
+            beginDelivery(db, parent, input, 'send')
+            db.prepare('DELETE FROM subagent_outbox WHERE id=?').run(entry.id)
+          })()
+          progressed = true
+          await receiveSubagentMessage(db, parent, input)
+        } catch {
+          /* Retain unavailable notifications without mixing child identities. */
+        }
+      }
+    } catch {
+      /* Authority or runtime is unavailable; retain results for review. */
+    }
+    return progressed
   }
   function canContinue(id: string): boolean {
     return (
@@ -410,6 +412,69 @@ export function createSessionSubagents(options: Options) {
   }
   function status(parent: string, child: string) {
     owned(parent, child)
+    const history = sessionEvents(db, child)
+    const resolved = new Set(
+      history.flatMap((event) => (event.type === 'question.resolved' ? [event.requestId] : []))
+    )
+    const questions = history.filter(
+      (event) => event.type === 'question.requested' && !resolved.has(event.requestId)
+    )
+    const queue = sessionQueue(child)
+    const running = sessionActivity().bySession[child] !== undefined
+    const assignments = db
+      .prepare(
+        'SELECT id,operation,state,result,notification_id AS notificationId,accepted_at AS acceptedAt FROM subagent_requests WHERE child_id=? ORDER BY accepted_at,rowid'
+      )
+      .all(child) as Array<{
+      id: string
+      operation: string
+      state: string
+      result: string | null
+      notificationId: string | null
+      acceptedAt: number
+    }>
+    const received = new Set(
+      (
+        db
+          .prepare(
+            `SELECT json_extract(payload,'$.delegation.requestId') AS id FROM events
+       WHERE session_id=? AND type IN ('user.text','user.steer') AND json_extract(payload,'$.delegation.kind')='result'`
+          )
+          .all(parent) as Array<{ id: string }>
+      ).map((row) => row.id)
+    )
+    const parentQueue = new Set(sessionQueue(parent).map((item) => item.id))
+    const latest = assignments.at(-1)
+    const state =
+      !running && latest?.state === 'failed'
+        ? 'failed'
+        : paused(child)
+          ? 'paused'
+          : questions.some((event) => event.type === 'question.requested' && event.blocking)
+            ? 'waiting'
+            : running
+              ? 'running'
+              : queue.length
+                ? 'queued'
+                : 'idle'
+    const delivery = (assignment: (typeof assignments)[number]) => {
+      if (assignment.notificationId === null) return null
+      if (received.has(assignment.id)) return { state: 'delivered', reason: null }
+      if (paused(parent)) return { state: 'held', reason: 'parent_paused' }
+      if (!canContinue(parent)) return { state: 'held', reason: 'continuation_limit' }
+      if (parentQueue.has(assignment.notificationId))
+        return {
+          state: 'queued',
+          reason: sessionActivity().bySession[parent] ? 'parent_busy' : 'queue_waiting'
+        }
+      if (parentQueue.size >= 50) return { state: 'held', reason: 'parent_queue_full' }
+      return {
+        state: db.prepare('SELECT 1 FROM pending_deliveries WHERE id=?').get(assignment.notificationId)
+          ? 'delivering'
+          : 'pending',
+        reason: null
+      }
+    }
     const launch = db
       .prepare(
         "SELECT response FROM subagent_requests WHERE parent_id=? AND child_id=? AND operation='spawn'"
@@ -423,31 +488,29 @@ export function createSessionSubagents(options: Options) {
       workspace: getWorkspaceOrThrow(db, endpoint(child).workspace_id),
       snapshot: snapshot ?? null,
       paused: paused(child),
-      queue: sessionQueue(child),
-      questions: sessionEvents(db, child).filter(
-        (event) =>
-          event.type === 'question.requested' &&
-          !sessionEvents(db, child).some(
-            (entry) => entry.type === 'question.resolved' && entry.requestId === event.requestId
-          )
-      ),
-      assignments: db
-        .prepare(
-          'SELECT id,operation,state,result,accepted_at AS acceptedAt FROM subagent_requests WHERE child_id=? ORDER BY accepted_at'
-        )
-        .all(child) as Array<{
-        id: string
-        operation: string
-        state: string
-        result: string | null
-        acceptedAt: number
-      }>
+      state,
+      running,
+      lastActivityAt: (
+        db.prepare('SELECT MAX(ts) AS at FROM events WHERE session_id=?').get(child) as { at: number | null }
+      ).at,
+      queue,
+      questions,
+      assignments: assignments.map((assignment) => ({ ...assignment, delivery: delivery(assignment) }))
     }
   }
   function rootId(parent: string): string {
     const last = sessionEvents(db, parent).findLast((event) => event.type === 'user.text')
     if (last?.type !== 'user.text') throw new Error('No active task context')
     return last.delegation?.rootId ?? last.peer?.rootId ?? last.turnId
+  }
+  function dispatch(id: string, work: Promise<void>): void {
+    void work.catch((error: unknown) => {
+      if (!db.open) return
+      const request = requestById(id)
+      if (request)
+        complete(request, 'failed', error instanceof Error ? error.message : 'Subagent dispatch failed')
+      flush()
+    })
   }
   async function spawn(parent: Endpoint, input: Input, request: Request): Promise<unknown> {
     if (!input.backend || !input.workspace || !input.text)
@@ -522,7 +585,10 @@ export function createSessionSubagents(options: Options) {
       JSON.stringify(response),
       request.id
     )
-    await sendTurn(db, session.id, input.text, [], [], request.id, undefined, origin(request, 'instruction'))
+    dispatch(
+      request.id,
+      sendTurn(db, session.id, input.text, [], [], request.id, undefined, origin(request, 'instruction'))
+    )
     announceSessions(workspace.id)
     if (input.workspace === 'isolated') announceWorkspace(db, workspace.id)
     return response
@@ -532,14 +598,27 @@ export function createSessionSubagents(options: Options) {
     if (parent.parent_session_id !== null)
       throw new HTTPException(403, { message: 'Subagents cannot create or control other subagents' })
     if (input.operation === 'list') return children(parentId).map(({ id }) => status(parentId, id))
-    if (input.operation === 'status') {
+    if (input.operation === 'status' || input.operation === 'wait') {
       if (!input.to) throw new HTTPException(400, { message: 'Choose a child session' })
-      const launch = db
-        .prepare('SELECT * FROM subagent_requests WHERE parent_id=? AND child_id=? AND operation=?')
-        .get(parentId, input.to, 'spawn') as Request | undefined
-      if (launch && !db.prepare('SELECT 1 FROM sessions WHERE id=?').get(input.to))
-        return { sessionId: input.to, state: launch.state, result: launch.result }
-      return status(parentId, input.to)
+      const deadline = Date.now() + (input.timeoutMs ?? 20_000)
+      for (;;) {
+        endpoint(parentId)
+        const launch = db
+          .prepare('SELECT * FROM subagent_requests WHERE parent_id=? AND child_id=? AND operation=?')
+          .get(parentId, input.to, 'spawn') as Request | undefined
+        const current =
+          launch && !db.prepare('SELECT 1 FROM sessions WHERE id=?').get(input.to)
+            ? { sessionId: input.to, state: launch.state, result: launch.result }
+            : status(parentId, input.to)
+        if (
+          input.operation === 'status' ||
+          !['preparing', 'running', 'queued'].includes(current.state) ||
+          ('questions' in current && current.questions.length > 0) ||
+          Date.now() >= deadline
+        )
+          return current
+        await new Promise((resolve) => setTimeout(resolve, Math.min(200, deadline - Date.now())))
+      }
     }
     if (!input.id) throw new HTTPException(400, { message: 'A stable request ID is required' })
     const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex')
@@ -582,10 +661,10 @@ export function createSessionSubagents(options: Options) {
       const delegation = origin(request, 'instruction')
       let assignment = input.operation === 'send' || input.operation === 'interrupt'
       if (input.operation === 'send')
-        await sendTurn(db, childId, input.text!, [], [], input.id, undefined, delegation)
+        dispatch(input.id, sendTurn(db, childId, input.text!, [], [], input.id, undefined, delegation))
       else if (input.operation === 'interrupt') {
         db.prepare('UPDATE sessions SET delegation_paused=0 WHERE id=?').run(childId)
-        await sendNow(db, childId, input.text!, [], [], input.id, undefined, delegation)
+        dispatch(input.id, sendNow(db, childId, input.text!, [], [], input.id, undefined, delegation))
       } else if (input.operation === 'steer')
         await steerTurn(db, childId, input.text!, [], [], input.id, undefined, delegation)
       else if (input.operation === 'stop') {
