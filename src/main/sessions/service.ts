@@ -697,10 +697,18 @@ async function composeWithAttachments(
   for (const raw of attachments) {
     const resolved = await resolveAttachment(ws.worktree_path, raw, deniedRoots)
     const attachment = await readPromptAttachment(resolved.abs, resolved.label)
+    // Uploaded files join the existing workspace attachment store and preview boundary.
+    const label = path.isAbsolute(resolved.label)
+      ? await writeAttachment(
+          ws.worktree_path,
+          attachmentFileName('upload', resolved.abs, Date.now()),
+          attachment.kind === 'image' ? Buffer.from(attachment.image.data, 'base64') : attachment.content.text
+        )
+      : resolved.label
     if (attachment.kind === 'image') {
       images.push(attachment.image)
-      blocks.push(`<attached image: ${resolved.label}>`)
-    } else blocks.push(formatAttachment(resolved.label, attachment.content))
+      blocks.push(`<attached image: ${label}>`)
+    } else blocks.push(formatAttachment(label, attachment.content))
   }
   if (images.length > 0) {
     const models = await getBackend(ws.backend)?.listModels()

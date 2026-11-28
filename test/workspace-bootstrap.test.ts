@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -391,6 +391,31 @@ describe('createWorkspace', () => {
 })
 
 describe('removeWorkspace', () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps the row and branch after a filesystem failure, then finishes deletion on retry',
+    async () => {
+      const fx = await setup()
+      const workspace = await add(fx, 'retry-delete')
+      // Readable but not writable: Git can inspect the checkout but cannot unlink its files.
+      await chmod(workspace.worktreePath, 0o500)
+      try {
+        await expect(removeWorkspace({ db: fx.db, repoPath: fx.repo, workspace })).rejects.toThrow()
+        expect(getWorkspace(fx.db, workspace.id)).not.toBeNull()
+        expect(await branches(fx.repo)).toContain(workspace.branch)
+        expect((await listWorktrees(fx.repo)).map((entry) => entry.path)).toEqual([fx.repo])
+        expect(await exists(path.join(workspace.worktreePath, '.git'))).toBe(true)
+      } finally {
+        await chmod(workspace.worktreePath, 0o700)
+      }
+
+      await removeWorkspace({ db: fx.db, repoPath: fx.repo, workspace })
+
+      expect(await exists(workspace.worktreePath)).toBe(false)
+      expect(getWorkspace(fx.db, workspace.id)).toBeNull()
+      expect(await branches(fx.repo)).toEqual(['main'])
+    }
+  )
+
   it('cleans the worktree directory, the branch and the db row', async () => {
     const fx = await setup()
     const workspace = await add(fx, 'doomed')

@@ -294,6 +294,66 @@ describe('assertCloneableUrl', () => {
 })
 
 describe('removeWorktree orphans', () => {
+  it.each(['absolute', 'relative'])('removes a stale linked worktree with a %s pointer', async (kind) => {
+    const root = await makeRoot('loom-wt-stale-')
+    const repo = await initRepo(root)
+    const added = await addWorktree(repo, path.join(root, 'data'), 'demo-project', 'stale')
+    const gitFile = path.join(added.path, '.git')
+    const gitDir = (await readFile(gitFile, 'utf8')).trim().slice('gitdir: '.length)
+    // Git removes its registration even when deleting the checkout fails.
+    await rm(gitDir, { recursive: true })
+    if (kind === 'relative') await writeFile(gitFile, `gitdir: ${path.relative(added.path, gitDir)}\n`)
+
+    await removeWorktree(repo, added.path, added.branch)
+    await removeWorktree(repo, added.path, added.branch)
+
+    expect(await exists(added.path)).toBe(false)
+    expect(await sh(['branch', '--format=%(refname:short)'], repo)).toBe('main')
+  })
+
+  it.each(['foreign', 'live', 'symlink', 'malformed'])(
+    'refuses an untrusted %s git pointer',
+    async (kind) => {
+      const root = await makeRoot('loom-wt-untrusted-')
+      const repo = await initRepo(root)
+      const added = await addWorktree(repo, path.join(root, 'data'), 'demo-project', 'stale')
+      const gitFile = path.join(added.path, '.git')
+      const gitDir = (await readFile(gitFile, 'utf8')).trim().slice('gitdir: '.length)
+      await rm(gitDir, { recursive: true })
+      if (kind === 'foreign') {
+        await writeFile(gitFile, `gitdir: ${path.join(root, 'other.git', 'worktrees', 'stale')}\n`)
+      } else if (kind === 'live') {
+        const live = await addWorktree(repo, path.join(root, 'data'), 'demo-project', 'live')
+        await writeFile(gitFile, await readFile(path.join(live.path, '.git')))
+      } else if (kind === 'symlink') {
+        const target = path.join(root, 'git-pointer')
+        await writeFile(target, await readFile(gitFile))
+        await rm(gitFile)
+        await symlink(target, gitFile)
+      } else {
+        await writeFile(gitFile, 'not a gitdir pointer\n')
+      }
+
+      await expect(removeWorktree(repo, added.path, added.branch)).rejects.toThrow(
+        /refusing to delete unregistered worktree dir/
+      )
+      expect(await exists(path.join(added.path, 'README.md'))).toBe(true)
+      expect(await sh(['rev-parse', '--verify', `refs/heads/${added.branch}`], repo)).not.toBe('')
+    }
+  )
+
+  it('preserves a locked worktree when Git refuses removal without unregistering it', async () => {
+    const root = await makeRoot('loom-wt-locked-')
+    const repo = await initRepo(root)
+    const added = await addWorktree(repo, path.join(root, 'data'), 'demo-project', 'locked')
+    await sh(['worktree', 'lock', added.path], repo)
+
+    await expect(removeWorktree(repo, added.path, added.branch)).rejects.toBeInstanceOf(GitError)
+
+    expect(await exists(path.join(added.path, 'README.md'))).toBe(true)
+    expect((await listWorktrees(repo)).map((entry) => entry.branch)).toContain(added.branch)
+  })
+
   it('removes a leftover directory git never registered, and tolerates a missing branch', async () => {
     const root = await makeRoot('loom-wt-orphan-')
     const repo = await initRepo(root)

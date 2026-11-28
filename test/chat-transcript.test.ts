@@ -2,6 +2,25 @@ import { describe, expect, it } from 'vitest'
 import { deriveBlocks } from '../src/shared/blocks'
 import type { AgentEvent } from '../src/shared/events'
 import { eventsToMarkdown } from '../src/main/export/markdown'
+import { formatAttachment } from '../src/main/sessions/attachments'
+import { splitUserAttachments } from '../src/shared/attachments'
+
+it('separates generated attachment prefixes while preserving the actual message and fenced content', () => {
+  const content = '```ts\n<attached image: nested.png>\n```'
+  const file = formatAttachment('source.ts', { text: content, lines: 3, bytes: 48, truncated: false })
+  const text = 'Explain this.\n\n<attached image: mentioned.png>'
+  expect(splitUserAttachments(`<attached image: /tmp/screen shot.png>\n\n${file}\n\n${text}`)).toEqual({
+    text,
+    attachments: [
+      { path: '/tmp/screen shot.png', kind: 'image' },
+      { path: 'source.ts', kind: 'code' }
+    ]
+  })
+  expect(splitUserAttachments('<attached image: only.png>\n\n').text).toBe('')
+  for (const ordinary of [text, '<attached file: unfinished.txt>\n```\nincomplete']) {
+    expect(splitUserAttachments(ordinary)).toEqual({ text: ordinary, attachments: [] })
+  }
+})
 
 const T = 'turn-a'
 const events: AgentEvent[] = [

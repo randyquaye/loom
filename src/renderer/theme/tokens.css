@@ -31,6 +31,10 @@
   --warn: #fbbf24;
   --danger: #fca5a5;
   --info: #38bdf8;
+  /* File categories stay distinct from status and provider identity. */
+  --file-image: #85bbd4;
+  --file-code: #93b8ed;
+  --file-table: #8bbdcd;
   /* GitHub's merged-PR purple, so the sidebar badge reads the way it does on github.com. */
   --pr-merged: #a371f7;
 
