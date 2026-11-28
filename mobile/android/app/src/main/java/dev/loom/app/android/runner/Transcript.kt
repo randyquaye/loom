@@ -34,7 +34,7 @@ enum class QuestionStatus { Open, Answered, Resolved, Closed }
 sealed interface TranscriptItem {
     val key: String
 
-    data class User(override val key: String, val turnId: String, val text: String, val steer: Boolean) : TranscriptItem
+    data class User(override val key: String, val turnId: String, val text: String, val steer: Boolean, val sourceLabel: String? = null) : TranscriptItem
     data class Assistant(override val key: String, val turnId: String, val text: String, val final: Boolean) : TranscriptItem
     data class Tool(
         override val key: String,
@@ -126,7 +126,14 @@ class Transcript(val sessionId: String) {
         when (event.string("type")) {
             "user.text", "user.steer" -> {
                 closeText(turnId)
-                list += TranscriptItem.User(key("u"), turnId, event.string("text") ?: "", event["type"] == "user.steer")
+                val origin = event.obj("delegation")
+                val source = if (origin == null) null else when (origin.string("kind")) {
+                    "instruction" -> "Task from parent"
+                    "question" -> "Question from subagent"
+                    "result" -> "Result from subagent"
+                    else -> "Agent message"
+                }
+                list += TranscriptItem.User(key("u"), turnId, event.string("text") ?: "", event["type"] == "user.steer", source)
             }
             "turn.started" -> {
                 runningTurn = turnId

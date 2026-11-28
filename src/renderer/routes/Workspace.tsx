@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Composer } from '../components/chat/Composer'
+import { ManagedSessionNotice } from '../components/chat/ManagedSessionNotice'
 import { MessageList } from '../components/chat/MessageList'
 import { SessionTabs } from '../components/chat/SessionTabs'
 import { FileTree } from '../components/explorer/FileTree'
@@ -47,12 +48,16 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
   const readOnly = workspace?.bot?.access === 'view'
   const botWorkspace = workspace?.bot !== undefined
   const activeId = useSessions((s) => s.activeSessionByWorkspace[workspaceId] ?? null)
+  const activeSession = useSessions((s) =>
+    s.sessionsByWorkspace[workspaceId]?.find((row) => row.id === activeId)
+  )
+  const sessionReadOnly = readOnly || !!activeSession?.parentSessionId
   const unreadSeq = useSessions((s) => (activeId ? (s.unreadBySession[activeId]?.seq ?? 0) : 0))
   const transcriptLoaded = useSessions((s) => !!activeId && s.eventsBySession[activeId] !== undefined)
   const markRead = useSessions((s) => s.markRead)
   const events = useSessions((s) => (activeId ? s.eventsBySession[activeId] : undefined)) ?? []
   // Voice mode replaces the transcript only once there is a session to talk to.
-  const voiceStage = useUi((s) => s.voiceMode) && !!activeId && !readOnly
+  const voiceStage = useUi((s) => s.voiceMode) && !!activeId && !sessionReadOnly
   const load = useSessions((s) => s.load)
   const loadTree = useFiles((s) => s.loadTree)
   const openAt = useFiles((s) => s.openAt)
@@ -342,10 +347,11 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
                 events={events}
                 onFileOpen={onFileOpen}
                 onPrompt={(text) => useUi.getState().setDraft(text)}
-                readOnly={readOnly}
+                readOnly={sessionReadOnly}
               />
             )}
-            {!readOnly && (!botWorkspace || !!activeId) && (
+            {activeSession?.parentSessionId && <ManagedSessionNotice session={activeSession} />}
+            {!sessionReadOnly && (!botWorkspace || !!activeId) && (
               <Composer
                 workspaceId={workspaceId}
                 sessionId={activeId === '' ? null : activeId}

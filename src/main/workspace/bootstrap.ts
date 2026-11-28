@@ -45,9 +45,19 @@ import { assertValidWorkspaceName, WorkspaceNameError } from './name'
 
 const SETUP_MAX_BYTES = 8 * 1024 * 1024
 
-type StateSink = (push: { workspaceId: string; state: WorkspaceState; name?: string }) => void
+type StateSink = (push: {
+  workspaceId: string
+  state: WorkspaceState
+  name?: string
+  projectId?: string
+}) => void
 
 let stateSink: StateSink | null = null
+let removalSink: ((workspaceId: string) => void) | null = null
+
+export function setWorkspaceRemovalSink(fn: typeof removalSink): void {
+  removalSink = fn
+}
 
 /** Wired by main once the window exists; bootstrap pushes state transitions through it. */
 export function setWorkspaceStateSink(fn: StateSink): void {
@@ -61,7 +71,7 @@ function pushState(workspaceId: string, state: WorkspaceState): void {
 /** Pushes the live row (state plus display name) so model renames reach the sidebar live. */
 export function announceWorkspace(db: Database.Database, workspaceId: string): void {
   const row = getWorkspaceOrThrow(db, workspaceId)
-  stateSink?.({ workspaceId, state: row.state, name: row.name })
+  stateSink?.({ workspaceId, state: row.state, name: row.name, projectId: row.projectId })
 }
 
 export class WorkspaceLimitError extends Error {
@@ -134,6 +144,8 @@ export interface CreateWorkspaceInput {
   /** Trusted files are prepared after checkout, before any repository runtime or setup code starts. */
   prepareWorkspace?: (workspace: WorkspaceRow) => Promise<void>
   baseRef?: string | null
+  /** Trusted parent checkout for a pinned, local subagent snapshot. */
+  sourcePath?: string
   checkout?: WorkspaceCheckout
   runtime?: WorkspaceRuntimeKind
   /** Who the workspace belongs to on a runner; this Mac has one user and leaves it out. */
@@ -265,6 +277,7 @@ export async function createWorkspace({
   beforeInsert,
   prepareWorkspace,
   baseRef = null,
+  sourcePath,
   checkout = 'worktree',
   runtime = 'machine',
   ownerId = null,
@@ -323,6 +336,7 @@ export async function createWorkspace({
     remoteUrl: project.remoteUrl,
     workspace,
     baseRef,
+    ...(sourcePath === undefined ? {} : { sourcePath }),
     ...(beforeInsert === undefined ? {} : { beforeInsert }),
     ...(prepareWorkspace === undefined ? {} : { prepareWorkspace })
   })
@@ -337,6 +351,7 @@ interface InitializeInput {
   remoteUrl: string | null
   workspace: WorkspaceRow
   baseRef: string | null
+  sourcePath?: string
   beforeInsert?: () => void
   prepareWorkspace?: (workspace: WorkspaceRow) => Promise<void>
 }
@@ -347,10 +362,13 @@ async function checkOutWorktree(input: InitializeInput, log: (line: string) => P
   const slug = workspace.branch.slice(WORKTREE_BRANCH_PREFIX.length)
   await ensureInitialCommit(repoPath, log)
   // Refresh the selected branch, or origin's default branch when none was selected.
-  let baseRef = await refreshBaseRef(repoPath, input.baseRef)
+  let baseRef = input.sourcePath === undefined ? await refreshBaseRef(repoPath, input.baseRef) : input.baseRef
   if (baseRef !== null) {
     await log(`resolve base ref ${baseRef}`)
-    baseRef = await resolveBaseRef(repoPath, baseRef)
+    baseRef =
+      input.sourcePath === undefined
+        ? await resolveBaseRef(repoPath, baseRef)
+        : await git(repoPath, ['rev-parse', '--verify', `${baseRef}^{commit}`])
     await log(`base ref -> ${baseRef}`)
   }
   // A bootstrap that died mid-add leaves a branch and a husk dir behind; both make
@@ -378,12 +396,13 @@ async function checkOutClone(input: InitializeInput, log: (line: string) => Prom
   const { repoPath, workspace } = input
   await log(`clone ${repoPath} -> ${workspace.worktreePath} on ${workspace.branch}`)
   await addClone({
-    source: repoPath,
+    source: input.sourcePath ?? repoPath,
     target: workspace.worktreePath,
     branch: workspace.branch,
     baseRef: input.baseRef,
     originUrl: input.remoteUrl,
-    remoteEnv: await remoteAccess(workspace.ownerId)
+    remoteEnv: await remoteAccess(workspace.ownerId),
+    refresh: input.sourcePath === undefined
   })
 }
 
@@ -472,6 +491,7 @@ export async function removeWorkspace({
   workspace,
   dataRoot
 }: RemoveWorkspaceInput): Promise<void> {
+  removalSink?.(workspace.id)
   const profileFolders = botWorkspaceProfileFolders(db, workspace, dataRoot)
   // The container goes first: its processes still hold files in the folder being deleted.
   await discardRuntime(workspace)

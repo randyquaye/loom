@@ -3,6 +3,7 @@ import { getWorkspaceOrThrow, listWorkspaces, setWorkspaceArchived } from '../db
 import { readRepoSettings } from '../config/repo-settings'
 import { createTerminal, terminalIdForCwd, writeTerminal } from '../pty'
 import { runtimeFor } from '../runtime'
+import { suspendWorkspaceSessions } from '../sessions/service'
 import { createWorkspace, removeWorkspace, repositoryRoot, workspaceEnv } from '../workspace/bootstrap'
 import type { WorkspacePlacement } from '../workspace/placement'
 import { handle, type Caller, type IpcDeps } from './registry'
@@ -32,11 +33,13 @@ export function registerWorkspacesIpc(
   handle('workspaces:remove', async ({ id }) => {
     const workspace = getWorkspaceOrThrow(deps.db, id)
     const project = getProjectOrThrow(deps.db, workspace.projectId)
+    suspendWorkspaceSessions(deps.db, id)
     await removeWorkspace({ db: deps.db, repoPath: project.repoPath, workspace, dataRoot: deps.dataRoot })
   })
 
   handle('workspaces:setArchived', ({ id, archived }) => {
     getWorkspaceOrThrow(deps.db, id)
+    if (archived) suspendWorkspaceSessions(deps.db, id)
     setWorkspaceArchived(deps.db, id, archived)
   })
 

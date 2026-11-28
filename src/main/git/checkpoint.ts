@@ -43,7 +43,7 @@ async function exists(p: string): Promise<boolean> {
 }
 
 /** git-prompt.sh-style detection: an in-flight operation must block saves and restores. */
-async function busyReason(worktreePath: string): Promise<string | null> {
+export async function busyReason(worktreePath: string): Promise<string | null> {
   const gitDir = path.resolve(worktreePath, await git(worktreePath, ['rev-parse', '--git-dir']))
   const dirChecks: Array<[string, string]> = [
     ['rebase-merge', 'rebase'],

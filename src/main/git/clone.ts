@@ -19,6 +19,8 @@ export interface CloneInput {
    * into the clone, which the workspace's own code can read.
    */
   remoteEnv?: Record<string, string>
+  /** A parent snapshot is already local and pinned; it must not refresh origin. */
+  refresh?: boolean
 }
 
 export class WorkspacePathRejectedError extends Error {
@@ -84,7 +86,8 @@ export async function addClone({
   branch,
   baseRef,
   originUrl,
-  remoteEnv = {}
+  remoteEnv = {},
+  refresh = true
 }: CloneInput): Promise<void> {
   const parent = path.dirname(target)
   await mkdir(parent, { recursive: true })
@@ -100,10 +103,12 @@ export async function addClone({
   const remote = originUrl !== null && originUrl !== source
   if (remote) await git(target, ['remote', 'set-url', 'origin', originUrl])
   const canFetch = remote || !local
-  const refreshed = canFetch
-    ? await refreshBaseRef(target, baseRef, (repo, args) => gitWithEnv(repo, args, remoteEnv))
-    : baseRef
-  const start = refreshed === null ? [] : [await resolveStartPoint(target, refreshed, canFetch, remoteEnv)]
+  const refreshed =
+    canFetch && refresh
+      ? await refreshBaseRef(target, baseRef, (repo, args) => gitWithEnv(repo, args, remoteEnv))
+      : baseRef
+  const start =
+    refreshed === null ? [] : [await resolveStartPoint(target, refreshed, canFetch && refresh, remoteEnv)]
   // --no-track: the workspace branch is new work, pushed under its own name.
   await git(target, ['checkout', '-q', '--no-track', '-b', branch, ...start, '--'])
 }

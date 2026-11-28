@@ -51,6 +51,7 @@ import {
   announceWorkspace,
   repositoryRoot,
   waitForWorkspaceSettled,
+  setWorkspaceRemovalSink,
   WorkspaceNotReadyError,
   workspaceEnv
 } from '../workspace/bootstrap'
@@ -61,6 +62,8 @@ import {
   MESSAGE_TOOL_INSTRUCTIONS
 } from '../workspace/worktree-tool'
 import type { SessionMessaging } from './messaging'
+import type { SessionSubagents } from './subagents'
+import type { DelegationOrigin } from '../../shared/delegation'
 
 type Sink = (push: NumberedSessionEventPush) => void
 
@@ -68,6 +71,33 @@ let sink: Sink | null = null
 type TurnStartGuard = (workspaceId: string, actorId?: string) => void
 let turnStartGuard: TurnStartGuard | null = null
 let sessionMessaging: SessionMessaging | null = null
+let sessionSubagents: SessionSubagents | null = null
+let changedSink: ((push: { workspaceId: string }) => void) | null = null
+
+export function setSessionSubagents(next: SessionSubagents | null): void {
+  sessionSubagents = next
+  setWorkspaceRemovalSink(next === null ? null : (id) => next.closeWorkspace(id))
+}
+
+export function setSessionChangedSink(next: typeof changedSink): void {
+  changedSink = next
+}
+
+export function announceSessions(workspaceId: string): void {
+  changedSink?.({ workspaceId })
+}
+
+export function assertHumanSession(db: Database.Database, sessionId: string): void {
+  const row = db.prepare('SELECT parent_session_id FROM sessions WHERE id=?').get(sessionId) as
+    { parent_session_id: string | null } | undefined
+  if (row?.parent_session_id) throw new Error('This subagent is controlled through its parent session')
+}
+
+function assertDelegationDelivery(sessionId: string, input: PreparedTurn): void {
+  if (input.delegation === undefined) return
+  if (sessionSubagents === null) throw new Error('Subagent control is unavailable')
+  sessionSubagents.assertDelivery(sessionId, input.delegation)
+}
 
 export function setSessionMessaging(messaging: SessionMessaging | null): void {
   sessionMessaging = messaging
@@ -111,6 +141,25 @@ export function sessionActivity(): SessionActivity {
   return activity
 }
 
+/** A parent workspace stays awake while its isolated children or launches are working. */
+export function busySessionWorkspaces(db: Database.Database): string[] {
+  const ids = new Set(Object.values(activity.bySession))
+  const parentWorkspace = db.prepare(
+    'SELECT p.workspace_id AS id FROM sessions c JOIN sessions p ON p.id=c.parent_session_id WHERE c.id=? AND p.closed_at IS NULL'
+  )
+  for (const id of Object.keys(activity.bySession)) {
+    const parent = parentWorkspace.get(id) as { id: string } | undefined
+    if (parent) ids.add(parent.id)
+  }
+  const preparing = db
+    .prepare(
+      "SELECT DISTINCT p.workspace_id AS id FROM subagent_requests r JOIN sessions p ON p.id=r.parent_id WHERE r.state='preparing' AND p.closed_at IS NULL"
+    )
+    .all() as Array<{ id: string }>
+  for (const row of preparing) ids.add(row.id)
+  return [...ids]
+}
+
 export function setActivitySink(fn: (push: SessionActivity) => void): void {
   activitySink = fn
 }
@@ -132,6 +181,7 @@ export interface PreparedTurn {
   /** The human requesting execution; retained when an accepted message waits or restarts. */
   actorId?: string
   peer?: SessionMessageOrigin
+  delegation?: DelegationOrigin
 }
 
 export class SessionLimitError extends Error {}
@@ -144,11 +194,15 @@ interface SessionBackendRow {
   provider_session_id: string | null
   /** NULL preserves legacy behavior; an empty string captures instructions on first send. */
   instruction_snapshot: string | null
+  parent_session_id: string | null
 }
 
 const SESSION_COLUMNS = `id, workspace_id AS workspaceId, backend, model, effort, title,
   created_at AS createdAt, closed_at AS closedAt, forked_from AS forkedFrom,
-  provider_session_id AS providerSessionId`
+  provider_session_id AS providerSessionId, parent_session_id AS parentSessionId,
+  (SELECT p.backend FROM sessions p WHERE p.id=sessions.parent_session_id) AS parentBackend,
+  (SELECT p.title FROM sessions p WHERE p.id=sessions.parent_session_id) AS parentTitle,
+  (SELECT p.workspace_id FROM sessions p WHERE p.id=sessions.parent_session_id) AS parentWorkspaceId`
 
 /** The cap counts open tabs: closed rows stay reopenable and must not block new ones. */
 function assertSessionCapacity(db: Database.Database, workspaceId: string): void {
@@ -181,6 +235,7 @@ export function closedSessions(db: Database.Database, workspaceId: string): Sess
 
 /** Clears the close stamp so a closed tab returns; the cap counts open rows only. */
 export function reopenSession(db: Database.Database, sessionId: string): SessionRow {
+  assertHumanSession(db, sessionId)
   const row = db
     .prepare('SELECT workspace_id AS workspaceId FROM sessions WHERE id = ? AND closed_at IS NOT NULL')
     .get(sessionId) as { workspaceId: string } | undefined
@@ -198,7 +253,8 @@ export function createSession(
   db: Database.Database,
   input: SessionCreateInput,
   instructionSnapshot = '',
-  reservedId?: string
+  reservedId?: string,
+  parentSessionId?: string
 ): SessionRow {
   assertSessionCapacity(db, input.workspaceId)
   // A loop backend executes its tools inside Loom's own process, which is outside the container.
@@ -235,6 +291,11 @@ export function createSession(
     row.forkedFrom,
     instructionSnapshot
   )
+  if (parentSessionId !== undefined) {
+    db.prepare('UPDATE sessions SET parent_session_id=? WHERE id=?').run(parentSessionId, row.id)
+    row.parentSessionId = parentSessionId
+  }
+  announceSessions(input.workspaceId)
   return row
 }
 
@@ -262,6 +323,14 @@ export function sessionEventsAfter(
 
 function recordEvent(db: Database.Database, sessionId: string, event: AgentEvent): NumberedSessionEventPush {
   let stamped = event
+  if (event.type === 'user.steer' && event.messageId !== undefined) {
+    const waiting = db
+      .prepare('SELECT payload FROM pending_deliveries WHERE id=? AND session_id=?')
+      .get(event.messageId, sessionId) as { payload: string } | undefined
+    const delegation =
+      waiting === undefined ? undefined : (JSON.parse(waiting.payload) as PreparedTurn).delegation
+    if (delegation !== undefined) stamped = { ...event, delegation }
+  }
   if (
     (event.type === 'turn.done' && event.at === undefined) ||
     (event.type === 'turn.started' && !event.at)
@@ -278,6 +347,7 @@ function recordEvent(db: Database.Database, sessionId: string, event: AgentEvent
   if (text !== '') {
     db.prepare('INSERT INTO events_rendered (session_id, text) VALUES (?, ?)').run(sessionId, text)
   }
+  sessionSubagents?.recordEvent(sessionId, stamped)
   const row = db.prepare('SELECT workspace_id, closed_at FROM sessions WHERE id = ?').get(sessionId) as {
     workspace_id: string
     closed_at: number | null
@@ -299,6 +369,11 @@ function appendEvent(db: Database.Database, sessionId: string, event: AgentEvent
     return recorded
   })()
   sink?.(push)
+  sessionSubagents?.flush()
+}
+
+export function appendDelegationEvent(db: Database.Database, sessionId: string, event: AgentEvent): void {
+  appendEvent(db, sessionId, event)
 }
 
 /** A non-retryable failure, recorded in the transcript where the user will see it. */
@@ -383,11 +458,15 @@ async function pump(db: Database.Database, sessionId: string, session: RunningSe
     // busy flag this pump must not clear.
     if (databaseIsLive(db) && live.get(sessionId) === session) {
       live.delete(sessionId)
-      if (!settled) settleTurn(db, sessionId, !failed)
+      if (!settled) {
+        sessionSubagents?.finishStream(sessionId, failed ? 'error' : 'end')
+        settleTurn(db, sessionId, !failed)
+      }
     }
   } catch (error) {
     if (databaseIsLive(db) && live.get(sessionId) === session) {
       appendError(db, sessionId, 'stream', error)
+      sessionSubagents?.finishStream(sessionId, 'error')
       live.delete(sessionId)
       settleTurn(db, sessionId, false)
     }
@@ -454,16 +533,19 @@ export async function sendNow(
   attachments: readonly string[] = [],
   deniedRoots: readonly string[] = [],
   messageId?: string,
-  actorId?: string
+  actorId?: string,
+  delegation?: DelegationOrigin
 ): Promise<void> {
+  if (delegation === undefined) assertHumanSession(db, sessionId)
   if (!busyTurns.has(sessionId))
-    return sendTurn(db, sessionId, text, attachments, deniedRoots, messageId, actorId)
+    return sendTurn(db, sessionId, text, attachments, deniedRoots, messageId, actorId, delegation)
   const target = busyTurns.get(sessionId)
   const work = prepareInput(db, sessionId, text, attachments, deniedRoots)
   const prepared = work instanceof Promise ? await work : work
   if (!databaseIsLive(db)) throw new Error('Loom is shutting down')
   const input = {
     ...prepared,
+    ...(delegation === undefined ? {} : { delegation }),
     ...(messageId === undefined ? {} : { messageId }),
     ...(actorId === undefined ? {} : { actorId })
   }
@@ -475,7 +557,7 @@ export async function sendNow(
   immediate.set(sessionId, pending)
   if (pending.length === 1) {
     try {
-      await cancelTurn(db, sessionId)
+      await cancelSessionTurn(db, sessionId)
     } catch (error) {
       if (messageId === undefined) throw error
       appendError(db, sessionId, 'send.now.cancel', error, target)
@@ -665,6 +747,7 @@ export function dequeue(sessionId: string, index: number): QueuedMessage[] {
 }
 
 function drainQueue(db: Database.Database, sessionId: string): void {
+  if (sessionSubagents?.paused(sessionId)) return
   // Wait for steering acknowledgement before a queued message can start another turn.
   const promotion = promotions.get(sessionId)
   if (promotion !== undefined) {
@@ -675,9 +758,16 @@ function drainQueue(db: Database.Database, sessionId: string): void {
   if (queue === undefined) return
   const first = queue[0]
   if (first === undefined) return
+  if (
+    first.delegation !== undefined &&
+    first.delegation.kind !== 'instruction' &&
+    !sessionSubagents?.canContinue(sessionId)
+  )
+    return
   try {
     assertSessionTurnAllowed(db, sessionId, first.actorId)
     assertPeerDelivery(sessionId, first)
+    assertDelegationDelivery(sessionId, first)
   } catch {
     // Revoked requests stay waiting, rather than running as the next controller.
     return
@@ -697,12 +787,17 @@ function drainQueue(db: Database.Database, sessionId: string): void {
   sendDetached(db, sessionId, next, 'queue.drain')
 }
 
+export function resumeSessionQueue(db: Database.Database, sessionId: string): void {
+  if (!busyTurns.has(sessionId)) drainQueue(db, sessionId)
+}
+
 export async function steerQueued(
   db: Database.Database,
   sessionId: string,
   messageId: string,
   actorId?: string
 ): Promise<QueuedMessage[]> {
+  assertHumanSession(db, sessionId)
   const queue = queues.get(sessionId) ?? []
   const input = queue.find((item) => item.id === messageId)
   if (input?.peer !== undefined) throw new Error('Peer messages are delivered between turns')
@@ -745,14 +840,20 @@ export function sendTurn(
   attachments: readonly string[] = [],
   deniedRoots: readonly string[] = [],
   messageId?: string,
-  actorId?: string
+  actorId?: string,
+  delegation?: DelegationOrigin
 ): Promise<void> {
   try {
+    if (delegation === undefined) {
+      assertHumanSession(db, sessionId)
+      sessionSubagents?.resumeParent(sessionId)
+    }
     const work = prepareInput(db, sessionId, text, attachments, deniedRoots)
     const send = (prepared: PreparedTurn) => {
       if (!databaseIsLive(db)) throw new Error('Loom is shutting down')
       const input = {
         ...prepared,
+        ...(delegation === undefined ? {} : { delegation }),
         ...(messageId === undefined ? {} : { messageId }),
         ...(actorId === undefined ? {} : { actorId })
       }
@@ -774,7 +875,7 @@ async function sendPreparedTurn(
   if (!databaseIsLive(db)) return
   const row = db
     .prepare(
-      'SELECT workspace_id, backend, model, effort, provider_session_id, instruction_snapshot FROM sessions WHERE id = ? AND closed_at IS NULL'
+      'SELECT workspace_id, backend, model, effort, provider_session_id, instruction_snapshot, parent_session_id FROM sessions WHERE id = ? AND closed_at IS NULL'
     )
     .get(sessionId) as SessionBackendRow | undefined
   if (row === undefined) throw new Error(`unknown session ${sessionId}`)
@@ -794,6 +895,7 @@ async function sendPreparedTurn(
       return
   }
   assertRuntimeRunning(gate)
+  assertDelegationDelivery(sessionId, input)
   turnStartGuard?.(gate.id, input.actorId)
 
   // Inlined before the busy check so a message queued behind a running turn keeps its files.
@@ -804,6 +906,14 @@ async function sendPreparedTurn(
   // A turn already in flight: queue the message instead of spawning a second
   // process against the same provider session.
   if (busyTurns.has(sessionId)) {
+    enqueueTurn(db, sessionId, input)
+    return
+  }
+  if (
+    input.delegation !== undefined &&
+    input.delegation.kind !== 'instruction' &&
+    !sessionSubagents?.canContinue(sessionId)
+  ) {
     enqueueTurn(db, sessionId, input)
     return
   }
@@ -830,13 +940,14 @@ async function sendPreparedTurn(
         turnId,
         text: input.displayText ?? body,
         ...(input.actorId === undefined ? {} : { actorId: input.actorId }),
-        ...(input.peer === undefined ? {} : { peer: input.peer })
+        ...(input.peer === undefined ? {} : { peer: input.peer }),
+        ...(input.delegation === undefined ? {} : { delegation: input.delegation })
       },
       input.messageId
     )
     recorded = true
     // Titles and checkpoints describe what the user asked, not the inlined files.
-    if (isFirstPrompt && input.peer === undefined) {
+    if (isFirstPrompt && input.peer === undefined && input.delegation === undefined) {
       const asked = input.promptText ?? input.displayText ?? body
       // An excerpt at once, so the list is never blank; the model's name follows.
       setTitle(db, sessionId, excerptTitle(asked))
@@ -867,7 +978,12 @@ async function sendPreparedTurn(
         db.prepare("SELECT 1 FROM org_members WHERE user_id=? AND kind='bot'").get(wsRow.owner_id) !==
           undefined
       // Bot metadata was prepared before repository code started; never follow later context mutations.
-      if (!botOwner)
+      const parentWorkspace =
+        row.parent_session_id === null
+          ? undefined
+          : (db.prepare('SELECT workspace_id FROM sessions WHERE id=?').get(row.parent_session_id) as
+              { workspace_id: string } | undefined)
+      if (!botOwner && parentWorkspace?.workspace_id !== row.workspace_id)
         await writeLoomContext(wsRow.worktree_path, {
           workspaceName: wsRow.name,
           branch: wsRow.branch,
@@ -912,6 +1028,10 @@ async function sendPreparedTurn(
         row.instruction_snapshot ||
         (await instructionPrompt(db, row.workspace_id, row.backend === 'gemini' || row.backend === 'qwen'))
       let systemPromptAppend = baseInstructions
+      const subagentEnv = sessionSubagents?.environment(sessionId) ?? {}
+      const subagentInstructions = sessionSubagents?.instructions(sessionId) ?? ''
+      if (row.parent_session_id !== null && (!subagentEnv.LOOM_SUBAGENT_TOKEN || !subagentInstructions))
+        throw new Error('Owned subagent control is unavailable')
       if (!current()) return
       if (systemPromptAppend.length > MAX_SESSION_INSTRUCTION_CHARS) {
         throw new Error(
@@ -925,6 +1045,8 @@ async function sendPreparedTurn(
       let env = await workspaceEnv(db, row.workspace_id)
       delete env.LOOM_MESSAGE_URL
       delete env.LOOM_MESSAGE_TOKEN
+      delete env.LOOM_SUBAGENT_URL
+      delete env.LOOM_SUBAGENT_TOKEN
       const messagingEnv = sessionMessaging?.environment(sessionId) ?? {}
       try {
         env = await prepareWorktreeTool(
@@ -939,6 +1061,16 @@ async function sendPreparedTurn(
           advertised.length <= MAX_SESSION_INSTRUCTION_CHARS
         )
           systemPromptAppend = advertised
+        if (subagentInstructions !== '') {
+          const withSubagents = systemPromptAppend.includes(subagentInstructions)
+            ? systemPromptAppend
+            : `${systemPromptAppend}\n\n${subagentInstructions}`
+          if (withSubagents.length <= MAX_SESSION_INSTRUCTION_CHARS) {
+            systemPromptAppend = withSubagents
+            env = { ...env, ...subagentEnv }
+          } else if (row.parent_session_id !== null)
+            throw new Error('Subagent instructions exceed the session instruction limit')
+        }
         if (messagingEnv.LOOM_MESSAGE_TOKEN !== undefined) {
           const withMessaging = systemPromptAppend.includes(MESSAGE_TOOL_INSTRUCTIONS)
             ? systemPromptAppend
@@ -949,10 +1081,13 @@ async function sendPreparedTurn(
           }
         }
       } catch {
+        if (row.parent_session_id !== null)
+          throw new Error('Could not install mandatory subagent instructions and tools')
         // An optional helper must not block existing agents or follow an unsafe .context symlink.
         systemPromptAppend = baseInstructions
           .replace(WORKTREE_TOOL_INSTRUCTIONS, '')
           .replace(MESSAGE_TOOL_INSTRUCTIONS, '')
+          .replace(subagentInstructions, '')
       }
       if (row.instruction_snapshot === '') {
         db.prepare('UPDATE sessions SET instruction_snapshot = ? WHERE id = ?').run(
@@ -960,6 +1095,11 @@ async function sendPreparedTurn(
           sessionId
         )
       }
+      if (row.instruction_snapshot !== null)
+        db.prepare('UPDATE sessions SET runtime_instruction_snapshot=? WHERE id=?').run(
+          systemPromptAppend,
+          sessionId
+        )
       if (!current()) return
       turnStartGuard?.(gate.id, input.actorId)
       session = await backend.startSession(
@@ -984,6 +1124,7 @@ async function sendPreparedTurn(
     }
     turnStartGuard?.(gate.id, input.actorId)
     assertPeerDelivery(sessionId, input)
+    assertDelegationDelivery(sessionId, input)
     if (input.images.length === 0) await session.send(body)
     else await session.send(body, input.images)
     if (!databaseIsLive(db)) return
@@ -1032,7 +1173,7 @@ async function autoCheckpoint(worktreePath: string, turnId: string, text: string
 let loomDataRoot: string | null = null
 
 /** Wired at startup so instruction overlays can be read without threading the path everywhere. */
-export function setLoomDataRoot(dir: string): void {
+export function setLoomDataRoot(dir: string | null): void {
   loomDataRoot = dir
 }
 
@@ -1102,6 +1243,12 @@ async function instructionOverlay(projectId: string) {
 }
 
 export async function cancelTurn(db: Database.Database, sessionId: string): Promise<void> {
+  assertHumanSession(db, sessionId)
+  await sessionSubagents?.stopParent(sessionId)
+  return cancelSessionTurn(db, sessionId)
+}
+
+export async function cancelSessionTurn(db: Database.Database, sessionId: string): Promise<void> {
   const session = live.get(sessionId)
   if (session !== undefined) {
     await session.cancel()
@@ -1121,8 +1268,10 @@ export async function steerTurn(
   attachments: readonly string[] = [],
   deniedRoots: readonly string[] = [],
   messageId?: string,
-  actorId?: string
+  actorId?: string,
+  delegation?: DelegationOrigin
 ): Promise<void> {
+  if (delegation === undefined) assertHumanSession(db, sessionId)
   const session = live.get(sessionId)
   if (!busyTurns.has(sessionId) || session?.steer === undefined)
     throw new Error('There is no steerable turn running')
@@ -1131,12 +1280,14 @@ export async function steerTurn(
   const prepared = work instanceof Promise ? await work : work
   const input = {
     ...prepared,
+    ...(delegation === undefined ? {} : { delegation }),
     ...(messageId === undefined ? {} : { messageId }),
     ...(actorId === undefined ? {} : { actorId })
   }
   if (busyTurns.get(sessionId) !== target || live.get(sessionId) !== session)
     throw new Error('The turn ended before guidance was delivered')
   assertSessionTurnAllowed(db, sessionId, actorId)
+  assertDelegationDelivery(sessionId, input)
   beginDelivery(db, sessionId, input, 'steer')
   if (messageId !== undefined) await session.steer(input.text, input.images, messageId)
   else if (input.images.length === 0) await session.steer(input.text)
@@ -1149,6 +1300,18 @@ export async function answerQuestion(
   sessionId: string,
   answer: QuestionAnswer,
   actorId?: string
+): Promise<void> {
+  assertHumanSession(db, sessionId)
+  if (await sessionSubagents?.answerFromParent(sessionId, answer)) return
+  return answerSessionQuestion(db, sessionId, answer, actorId)
+}
+
+export async function answerSessionQuestion(
+  db: Database.Database,
+  sessionId: string,
+  answer: QuestionAnswer,
+  actorId?: string,
+  delegation?: DelegationOrigin
 ): Promise<void> {
   const history = sessionEvents(db, sessionId)
   const requested = history.findLast(
@@ -1169,7 +1332,8 @@ export async function answerQuestion(
         images: [],
         displayText,
         promptText: displayText,
-        ...(actorId === undefined ? {} : { actorId })
+        ...(actorId === undefined ? {} : { actorId }),
+        ...(delegation === undefined ? {} : { delegation })
       },
       'question.followup'
     )
@@ -1193,6 +1357,7 @@ export async function answerQuestion(
 
 export function closeSession(sessionId: string): void {
   sessionMessaging?.revoke(sessionId)
+  sessionSubagents?.revoke(sessionId)
   promotions.delete(sessionId)
   preparing.get(sessionId)?.controller.abort()
   preparing.delete(sessionId)
@@ -1231,6 +1396,7 @@ export function stopSessionWork(db: Database.Database, sessionId: string): void 
 
 /** Stops a workspace's live work without closing tabs or discarding their saved input. */
 export function suspendWorkspaceSessions(db: Database.Database, workspaceId: string): void {
+  sessionSubagents?.suspendWorkspace(workspaceId)
   const tabs = db.prepare('SELECT id FROM sessions WHERE workspace_id = ?').all(workspaceId) as Array<{
     id: string
   }>
@@ -1273,8 +1439,15 @@ export function suspendWorkspaceSessions(db: Database.Database, workspaceId: str
 
 /** Marks the row closed and tears down any live backend session for it. */
 export function closeSessionRow(db: Database.Database, sessionId: string): void {
+  assertHumanSession(db, sessionId)
+  sessionSubagents?.closeChildren(sessionId)
+  closeOwnedSessionRow(db, sessionId)
+}
+
+export function closeOwnedSessionRow(db: Database.Database, sessionId: string): void {
   const active = openTurn(sessionEvents(db, sessionId))
   const push = db.transaction(() => {
+    sessionSubagents?.cancelPending(sessionId)
     const closed = db
       .prepare('UPDATE sessions SET closed_at = ? WHERE id = ? AND closed_at IS NULL')
       .run(Date.now(), sessionId).changes
@@ -1287,6 +1460,9 @@ export function closeSessionRow(db: Database.Database, sessionId: string): void 
   })()
   closeSession(sessionId)
   if (push !== undefined) sink?.(push)
+  const workspace = db.prepare('SELECT workspace_id AS id FROM sessions WHERE id=?').get(sessionId) as
+    { id: string } | undefined
+  if (workspace !== undefined) announceSessions(workspace.id)
 }
 
 /**
@@ -1344,6 +1520,7 @@ export async function forkSession(
   input: ForkInput,
   instructionSnapshot = ''
 ): Promise<SessionRow> {
+  assertHumanSession(db, input.sourceSessionId)
   const source = db
     .prepare('SELECT title, backend, model, effort, created_at FROM sessions WHERE id = ?')
     .get(input.sourceSessionId) as

@@ -1,7 +1,12 @@
 import type Database from 'better-sqlite3'
 import { CALL_SUBJECTS, type SubjectKind } from '../../shared/call-subjects'
 import type { SessionActivity } from '../../shared/ipc-contract'
-import { RUNNER_CAPABILITIES, supportsBots, supportsSubscriptions } from '../../shared/runner-capabilities'
+import {
+  RUNNER_CAPABILITIES,
+  supportsBots,
+  supportsSubscriptions,
+  supportsSubagents
+} from '../../shared/runner-capabilities'
 import type { Caller } from '../ipc/registry'
 
 export type Access = 'owner' | 'orgOwner' | 'open'
@@ -259,6 +264,15 @@ export function createAccess(db: Database.Database, isOrgOwner: (userId: string)
       for (const [kind, field] of [subject, ...(ALSO_NAMED[channel] ?? [])]) {
         const id = (parsed as Record<string, unknown>)[field]
         if (typeof id !== 'string') throw new NotFoundError(kind, String(id))
+        if (
+          kind === 'session' &&
+          !supportsSubagents(capabilities) &&
+          (
+            db.prepare('SELECT parent_session_id AS parent FROM sessions WHERE id=?').get(id) as
+              { parent: string | null } | undefined
+          )?.parent
+        )
+          throw new NotFoundError(kind, id)
         const workspaceId = workspaceOf(kind, id)
         if (!supportsBots(capabilities) && workspaceId !== null && isBotWorkspace(workspaceId))
           throw new NotFoundError(kind, id)
@@ -303,8 +317,14 @@ export function createAccess(db: Database.Database, isOrgOwner: (userId: string)
       capabilities: readonly string[] = RUNNER_CAPABILITIES
     ): SessionActivity {
       const bySession = Object.fromEntries(
-        Object.entries(activity.bySession).filter(([, workspaceId]) =>
-          mayViewWorkspace(userId, workspaceId, capabilities)
+        Object.entries(activity.bySession).filter(
+          ([id, workspaceId]) =>
+            mayViewWorkspace(userId, workspaceId, capabilities) &&
+            (supportsSubagents(capabilities) ||
+              !(
+                db.prepare('SELECT parent_session_id AS parent FROM sessions WHERE id=?').get(id) as
+                  { parent: string | null } | undefined
+              )?.parent)
         )
       )
       return { revision: activity.revision, bySession }

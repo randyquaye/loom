@@ -69,7 +69,7 @@ final class RunnerConnectionTests: XCTestCase {
 
         XCTAssertEqual(runner.frames.first?["type"] as? String, "hello")
         XCTAssertEqual(runner.frames.first?["protocol"] as? Int, 6, "the stable base protocol; additions are capabilities")
-        XCTAssertEqual(runner.upgradeRequests.first?["x-loom-capabilities"], "bots.v1,mobile.v1")
+        XCTAssertEqual(runner.upgradeRequests.first?["x-loom-capabilities"], "bots.v1,mobile.v1,subagents.v1")
 
         let pong: String = try await connection.call("app:ping")
         XCTAssertEqual(pong, "pong")
@@ -119,7 +119,7 @@ final class RunnerConnectionTests: XCTestCase {
             XCTAssertEqual($0 as? RunnerCallError, .unreachable)
         }
         try await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertEqual(runner.upgradeRequests.first?["x-loom-capabilities"], "bots.v1,mobile.v1")
+        XCTAssertEqual(runner.upgradeRequests.first?["x-loom-capabilities"], "bots.v1,mobile.v1,subagents.v1")
         XCTAssertTrue(runner.calls.isEmpty, "no RPC reaches a runner that did not grant mobile.v1")
         XCTAssertEqual(runner.connectionCount, 1, "an update notice is not retried on its own")
         XCTAssertFalse(log.states.contains(.connected))
@@ -308,7 +308,7 @@ final class RunnerConnectionTests: XCTestCase {
         XCTAssertTrue(request.hasPrefix("GET /v1/ws HTTP/1.1\r\n"), request)
         let headers = request.lowercased()
         XCTAssertTrue(headers.contains("authorization: bearer loom_at_test\r\n"), request)
-        XCTAssertTrue(headers.contains("\r\nx-loom-capabilities: bots.v1,mobile.v1\r\n"), request)
+        XCTAssertTrue(headers.contains("\r\nx-loom-capabilities: bots.v1,mobile.v1,subagents.v1\r\n"), request)
         XCTAssertFalse(headers.contains("\r\norigin:"), "the runner refuses any connection that names an origin")
     }
 

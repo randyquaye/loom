@@ -509,6 +509,7 @@ class PrivateSession(private val runner: RunnerPort, parent: Job) {
             }
             "workspace:state" -> {
                 val workspaceId = body.string("workspaceId") ?: return
+                if (data.value.workspace(workspaceId) == null && body.string("projectId") != null) reloadInventory()
                 val next = body.string("state")
                 val name = body.string("name")
                 mutable.update { s ->
@@ -529,10 +530,15 @@ class PrivateSession(private val runner: RunnerPort, parent: Job) {
                 mutable.update { s ->
                     s.copy(sessions = s.sessions.mapValues { (_, loaded) ->
                         if (loaded !is Loadable.Ready) loaded
-                        else Loadable.Ready(loaded.value.map { if (it.id == sessionId) it.copy(title = title) else it })
+                        else Loadable.Ready(loaded.value.map {
+                            if (it.id == sessionId) it.copy(title = title)
+                            else if (it.parentSessionId == sessionId) it.copy(parentTitle = title)
+                            else it
+                        })
                     })
                 }
             }
+            "sessions:changed" -> body.string("workspaceId")?.let { loadSessions(it) }
             "bots:changed" -> if (body["accessChanged"] == true) reloadInventory()
         }
     }

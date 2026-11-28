@@ -15,6 +15,10 @@ import path from 'node:path'
 const help =
   'loom worktree create --branch NAME [--base REF]\nloom worktree register --path DIRECTORY\nloom worktree list\n' +
   'loom message list\nloom message send --to SESSION_ID --text TEXT [--id UUID]\nloom message reply --message MESSAGE_ID --text TEXT [--id UUID]\n' +
+  'loom subagent spawn --backend PROVIDER --workspace shared|isolated --title TITLE (--text TEXT|--task-file PATH) [--model MODEL] [--effort EFFORT] [--id UUID]\n' +
+  'loom subagent list\nloom subagent status --to SESSION_ID\n' +
+  'loom subagent send|steer|interrupt --to SESSION_ID (--text TEXT|--task-file PATH) [--id UUID]\n' +
+  'loom subagent stop|resume|close --to SESSION_ID [--id UUID]\nloom subagent answer --to SESSION_ID --answer-file PATH [--id UUID]\n' +
   'Returns JSON. Creation keeps the original checkout unchanged and never pushes or fetches.'
 
 async function message(command, options) {
@@ -74,6 +78,72 @@ async function message(command, options) {
     return result
   }
 }
+
+async function subagent(command, options) {
+  const url = process.env.LOOM_SUBAGENT_URL
+  const token = process.env.LOOM_SUBAGENT_TOKEN
+  if (!url || !token) throw new Error('Subagent control is unavailable in this session')
+  if (
+    !['spawn', 'list', 'status', 'send', 'steer', 'interrupt', 'stop', 'resume', 'answer', 'close'].includes(
+      command
+    )
+  )
+    throw new Error(help)
+  const flags = new Map()
+  const allowed = [
+    '--to',
+    '--backend',
+    '--model',
+    '--effort',
+    '--title',
+    '--workspace',
+    '--text',
+    '--task-file',
+    '--answer-file',
+    '--id'
+  ]
+  for (let i = 0; i < options.length; i += 2) {
+    if (!allowed.includes(options[i]) || options[i + 1] === undefined || flags.has(options[i]))
+      throw new Error(help)
+    flags.set(options[i], options[i + 1])
+  }
+  if (flags.has('--text') && flags.has('--task-file')) throw new Error('Choose text or a task file')
+  function readContainedFile(name) {
+    const root = realpathSync(process.env.LOOM_WORKSPACE_PATH || '')
+    const target = realpathSync(path.resolve(root, name))
+    if (!target.startsWith(root + path.sep))
+      throw new Error('Task and answer files must be inside this workspace')
+    const body = readFileSync(target)
+    if (body.length > 64 * 1024) throw new Error('Task or answer file exceeds 64 KiB')
+    return body.toString('utf8')
+  }
+  const body = { operation: command }
+  for (const [name, value] of flags) {
+    if (name === '--task-file') body.text = readContainedFile(value)
+    else if (name === '--answer-file') body.answer = JSON.parse(readContainedFile(value))
+    else body[name.slice(2)] = value
+  }
+  if (!['list', 'status'].includes(command)) body.id ??= randomUUID()
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let response
+    let result
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000)
+      })
+      result = await response.json()
+    } catch {
+      if (attempt === 0) continue
+      throw new Error(`Subagent connection failed; acceptance is unknown. Retry with --id ${body.id}`)
+    }
+    if (!response.ok || result.error) throw new Error(result.error ?? 'Subagent command was refused')
+    return result
+  }
+}
 const hardening = [
   '-c',
   'core.hooksPath=/dev/null',
@@ -113,6 +183,7 @@ function main(args) {
   if (args.includes('--help') || args.length === 0) return help
   const [subject, command, ...options] = args
   if (subject === 'message') return message(command, options)
+  if (subject === 'subagent') return subagent(command, options)
   if (subject !== 'worktree' || !['create', 'register', 'list'].includes(command)) throw new Error(help)
   const root = realpathSync(process.env.LOOM_WORKSPACE_PATH || '')
   const workspaceId = process.env.LOOM_WORKSPACE_ID

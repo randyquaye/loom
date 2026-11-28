@@ -101,8 +101,8 @@ enum AgentEvent: Decodable, Equatable {
     case questionRequested(QuestionRequest)
     case questionAnswered(requestId: String, answers: [String: [String]])
     case questionResolved(requestId: String)
-    case userText(turnId: String, text: String)
-    case userSteer(turnId: String, text: String)
+    case userText(turnId: String, text: String, sourceLabel: String? = nil)
+    case userSteer(turnId: String, text: String, sourceLabel: String? = nil)
     case textDelta(turnId: String, text: String)
     case textDone(turnId: String, text: String)
     case reasoningDelta(turnId: String, text: String)
@@ -118,7 +118,7 @@ enum AgentEvent: Decodable, Equatable {
 
     private enum Keys: String, CodingKey {
         case type, requestId, turnId, answers, text, callId, name, args, ok, output, description
-        case toolUses, lastTool, report, message, stopReason
+        case toolUses, lastTool, report, message, stopReason, delegation
     }
 
     init(from decoder: Decoder) throws {
@@ -129,13 +129,22 @@ enum AgentEvent: Decodable, Equatable {
     private static func parse(_ decoder: Decoder) throws -> AgentEvent {
         let fields = try decoder.container(keyedBy: Keys.self)
         func string(_ key: Keys) throws -> String { try fields.decode(String.self, forKey: key) }
+        func sourceLabel() throws -> String? {
+            guard let origin = try fields.decodeIfPresent(JSONValue.self, forKey: .delegation) else { return nil }
+            switch origin["kind"]?.text {
+            case "instruction": return "Task from parent"
+            case "question": return "Question from subagent"
+            case "result": return "Result from subagent"
+            default: return "Agent message"
+            }
+        }
         switch try string(.type) {
         case "question.requested": return .questionRequested(try QuestionRequest(from: decoder))
         case "question.answered":
             return .questionAnswered(requestId: try string(.requestId), answers: try fields.decode([String: [String]].self, forKey: .answers))
         case "question.resolved": return .questionResolved(requestId: try string(.requestId))
-        case "user.text": return .userText(turnId: try string(.turnId), text: try string(.text))
-        case "user.steer": return .userSteer(turnId: try string(.turnId), text: try string(.text))
+        case "user.text": return .userText(turnId: try string(.turnId), text: try string(.text), sourceLabel: try sourceLabel())
+        case "user.steer": return .userSteer(turnId: try string(.turnId), text: try string(.text), sourceLabel: try sourceLabel())
         case "text.delta": return .textDelta(turnId: try string(.turnId), text: try string(.text))
         case "text.done": return .textDone(turnId: try string(.turnId), text: try string(.text))
         case "reasoning.delta": return .reasoningDelta(turnId: try string(.turnId), text: try string(.text))

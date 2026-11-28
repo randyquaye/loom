@@ -47,7 +47,7 @@ enum QuestionState: Equatable {
 
 struct TranscriptBlock: Identifiable, Equatable {
     enum Content: Equatable {
-        case user(String)
+        case user(String, sourceLabel: String? = nil)
         case assistant(String)
         case reasoning(String)
         case tool(ToolCall)
@@ -98,10 +98,10 @@ struct Transcript: Equatable {
 
     mutating func apply(_ event: AgentEvent) {
         switch event {
-        case .userText(let turnId, let text):
-            append("user", turnId, .user(text))
-        case .userSteer(let turnId, let text):
-            append("user", turnId, .user(text))
+        case .userText(let turnId, let text, let source):
+            append("user", turnId, .user(text, sourceLabel: source))
+        case .userSteer(let turnId, let text, let source):
+            append("user", turnId, .user(text, sourceLabel: source))
             openText[turnId] = nil
         case .textDelta(let turnId, let text):
             if let index = openText[turnId], case .assistant(let soFar) = blocks[index].content {

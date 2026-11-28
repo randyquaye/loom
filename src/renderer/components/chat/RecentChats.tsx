@@ -49,7 +49,7 @@ export function RecentChats({
     let active = true
     window.loom.sessions.closed(workspaceId).then(
       (rows) => {
-        if (active) setSessions(rows.slice(0, 10))
+        if (active) setSessions(rows.filter((row) => !row.parentSessionId).slice(0, 10))
       },
       (err: unknown) => {
         if (!active) return

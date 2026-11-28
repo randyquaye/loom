@@ -35,6 +35,7 @@ interface Endpoint {
   state: string
   closedAt: number | null
   kind: string | null
+  parentSessionId: string | null
 }
 interface Message {
   id: string
@@ -61,7 +62,7 @@ export function createSessionMessaging(options: Options) {
   const endpointQuery = db.prepare(`
     SELECT s.id, s.title, s.backend, s.closed_at AS closedAt,
       w.id AS workspaceId, w.owner_id AS ownerId, w.name AS workspace,
-      w.runtime, w.power_state AS powerState, w.state, m.kind
+      w.runtime, w.power_state AS powerState, w.state, m.kind, s.parent_session_id AS parentSessionId
     FROM sessions s JOIN workspaces w ON w.id=s.workspace_id
     LEFT JOIN org_members m ON m.user_id=w.owner_id WHERE s.id=?`)
   const messageQuery = db.prepare(`
@@ -74,6 +75,7 @@ export function createSessionMessaging(options: Options) {
     const row = endpointQuery.get(id) as Endpoint | undefined
     if (
       row === undefined ||
+      row.parentSessionId !== null ||
       row.kind === 'bot' ||
       !options.isAdmitted(row.ownerId) ||
       (available &&

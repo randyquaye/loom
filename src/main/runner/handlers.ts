@@ -4,7 +4,7 @@ import type Database from 'better-sqlite3'
 import type { ProjectRow } from '../../shared/ipc-contract'
 import { DEFAULT_AGENT_MODES } from '../../shared/models'
 import { runnerSchemas, type RunnerContract, type UserInstructions } from '../../shared/runner-contract'
-import { RUNNER_CAPABILITIES, supportsBots } from '../../shared/runner-capabilities'
+import { RUNNER_CAPABILITIES, supportsBots, supportsSubagents } from '../../shared/runner-capabilities'
 import { attachmentFileName, writeAttachment } from '../context/materialize'
 import { getProjectOrThrow, insertProject, listProjects } from '../db/repos/projects'
 import { getWorkspaceOrThrow, listWorkspaces } from '../db/repos/workspaces'
@@ -28,6 +28,8 @@ import { registerWorkspacesIpc } from '../ipc/workspaces'
 import { AttachmentError } from '../sessions/attachments'
 import {
   createSession,
+  listSessions,
+  closedSessions,
   cancelTurn,
   forkSession,
   sendNow,
@@ -49,7 +51,7 @@ import { readBot } from '../bots/repository'
 import { compileBotInstructions } from '../bots/execution'
 import type { BotConfig } from '../../shared/bots'
 import { markSessionRead } from '../sessions/unread'
-import { answerQuestion, stopSessionWork, steerQueued } from '../sessions/service'
+import { answerQuestion, stopSessionWork, steerQueued, suspendWorkspaceSessions } from '../sessions/service'
 import { registerMobileDiscovery } from './mobile'
 
 export interface RunnerHandlerOptions {
@@ -283,6 +285,7 @@ export function registerRunnerHandlers(deps: IpcDeps, options: RunnerHandlerOpti
       const remove = async () => {
         const workspace = getWorkspaceOrThrow(db, id)
         const project = getProjectOrThrow(db, workspace.projectId)
+        suspendWorkspaceSessions(db, id)
         await removeWorkspace({ db, repoPath: project.repoPath, workspace, dataRoot: deps.dataRoot })
       }
       return getWorkspaceOrThrow(db, id).runtime === 'container' ? power.remove(id, remove) : remove()
@@ -333,9 +336,30 @@ export function registerRunnerHandlers(deps: IpcDeps, options: RunnerHandlerOpti
     const signed = signedIn(caller)
     return options.access.activityFor(signed.userId, sessionActivity(), signed.capabilities)
   })
+  handle('sessions:list', ({ workspaceId }, caller) =>
+    listSessions(db, workspaceId).filter(
+      (row) => !row.parentSessionId || supportsSubagents(caller?.capabilities)
+    )
+  )
+  handle('sessions:closed', ({ workspaceId }, caller) =>
+    closedSessions(db, workspaceId).filter(
+      (row) => !row.parentSessionId || supportsSubagents(caller?.capabilities)
+    )
+  )
   handle('sessions:unread', (_input, caller) => {
     const signed = signedIn(caller)
-    return unreadSessions(db, signed.userId, visibleWorkspaceIds(signed))
+    const unread = unreadSessions(db, signed.userId, visibleWorkspaceIds(signed))
+    return supportsSubagents(signed.capabilities)
+      ? unread
+      : Object.fromEntries(
+          Object.entries(unread).filter(
+            ([id]) =>
+              !(
+                db.prepare('SELECT parent_session_id AS parent FROM sessions WHERE id=?').get(id) as
+                  { parent: string | null } | undefined
+              )?.parent
+          )
+        )
   })
   handle('sessions:markRead', ({ sessionId, seq }, caller) =>
     markSessionRead(db, sessionId, seq, signedIn(caller).userId)

@@ -270,6 +270,52 @@ body[data-modality='keyboard'] .tab-pin:focus-within .tab-close {
   background: var(--provider-qwen);
 }
 
+.tab-agent-pair {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 26px;
+  height: 24px;
+}
+
+.tab-agent-parent,
+.tab-agent-child {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--panel-solid);
+}
+
+.tab-agent-parent {
+  top: 0;
+  left: 0;
+}
+
+.tab-agent-child {
+  right: 0;
+  bottom: 0;
+  box-shadow: 0 0 0 2px var(--panel-solid);
+}
+
+.tab-agent-parent .tab-backend-mark {
+  transform: scale(0.8);
+}
+
+.chat-managed-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 16px 24px;
+  color: var(--text-faint);
+  font-size: 12px;
+  border-top: 1px solid var(--border);
+}
+
 .session-tabs .tab-add {
   align-self: stretch;
   justify-content: center;

@@ -52,6 +52,7 @@ struct WorkspacePowerPush: Decodable, Equatable {
 
 struct WorkspaceStatePush: Decodable {
     let workspaceId: String
+    let projectId: String?
     let state: String
     let name: String?
 }
@@ -65,6 +66,9 @@ struct SessionRow: Decodable, Equatable, Identifiable {
     var title: String
     let createdAt: Double
     let closedAt: Double?
+    var parentSessionId: String? = nil
+    var parentTitle: String? = nil
+    var parentWorkspaceId: String? = nil
 }
 
 /// The tabs with a turn in flight, each mapped to its workspace.
@@ -130,7 +134,7 @@ struct ChangeEntry: Decodable, Equatable, Identifiable {
 // MARK: Call inputs
 
 struct ProjectInput: Encodable { let projectId: String }
-struct WorkspaceInput: Encodable { let workspaceId: String }
+struct WorkspaceInput: Codable { let workspaceId: String }
 struct SessionInput: Encodable { let sessionId: String }
 struct PathInput: Encodable {
     let workspaceId: String

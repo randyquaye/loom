@@ -123,6 +123,10 @@ export interface SessionRow {
   closedAt: number | null
   forkedFrom: string | null
   providerSessionId: string | null
+  parentSessionId?: string | null
+  parentBackend?: BackendId | null
+  parentTitle?: string | null
+  parentWorkspaceId?: string | null
 }
 
 export interface SessionActivity {
@@ -940,6 +944,7 @@ export interface TerminalExitPush {
 export const WORKSPACE_STATE_CHANNEL = 'workspace:state'
 export interface WorkspaceStatePush {
   workspaceId: string
+  projectId?: string
   state: WorkspaceState
   /** Present when the display name changed (model naming); the store patches it live. */
   name?: string
@@ -1224,6 +1229,7 @@ export interface LoomApi {
   onWorkspaceState(cb: (push: WorkspaceStatePush) => void): () => void
   onSessionQueue(cb: (push: SessionQueuePush) => void): () => void
   onSessionTitle(cb: (push: SessionTitlePush) => void): () => void
+  onSessionsChanged?(cb: (push: { workspaceId: string }) => void): () => void
 }
 
 declare global {

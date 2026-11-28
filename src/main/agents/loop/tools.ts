@@ -121,7 +121,9 @@ async function runBash(args: unknown, ctx: ToolCtx): Promise<ToolResult> {
               'LOOM_WORKSPACE_ID',
               'LOOM_SESSION_ID',
               'LOOM_MESSAGE_URL',
-              'LOOM_MESSAGE_TOKEN'
+              'LOOM_MESSAGE_TOKEN',
+              'LOOM_SUBAGENT_URL',
+              'LOOM_SUBAGENT_TOKEN'
             ].includes(key)
           )
         )

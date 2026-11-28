@@ -18,7 +18,7 @@ class RunnerWireTest {
     fun upgradeAsksForBotsAndMobileTheWayTheHostParsesThem() {
         // src/main/runner/server.ts splits on ',' and trims each name.
         val names = request.headers("x-loom-capabilities").single().split(',').map { it.trim() }
-        assertEquals(listOf("bots.v1", "mobile.v1"), names)
+        assertEquals(listOf("bots.v1", "mobile.v1", "subagents.v1"), names)
     }
 
     @Test
