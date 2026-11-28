@@ -1,5 +1,6 @@
 import path from 'node:path'
-import { lstat, realpath, rm } from 'node:fs/promises'
+import type { Stats } from 'node:fs'
+import { lstat, readFile, realpath, rm } from 'node:fs/promises'
 import { WORKSPACES_DIR, WORKTREE_BRANCH_PREFIX } from '../../shared/brand'
 import { git } from './run'
 
@@ -66,14 +67,17 @@ export async function addWorktree(
 }
 
 export async function removeWorktree(repoPath: string, worktreePath: string, branch: string): Promise<void> {
-  // A bootstrap that died before `git worktree add` succeeded leaves a row and perhaps a
-  // directory but no registration, and `worktree remove` fatals on those. Clean by hand.
+  // The worktree must go first: git refuses to delete a branch that is checked out.
   if (await isRegisteredWorktree(repoPath, worktreePath)) {
-    // The worktree must go first: git refuses to delete a branch that is checked out.
-    await git(repoPath, ['worktree', 'remove', '--force', '--', worktreePath])
+    try {
+      await git(repoPath, ['worktree', 'remove', '--force', '--', worktreePath])
+    } catch (err) {
+      // Git can unregister a worktree even when deleting its files fails.
+      if (await isRegisteredWorktree(repoPath, worktreePath)) throw err
+      await removeOrphanDir(repoPath, worktreePath)
+    }
   } else {
-    await git(repoPath, ['worktree', 'prune']).catch(() => {})
-    await removeOrphanDir(worktreePath)
+    await removeOrphanDir(repoPath, worktreePath)
   }
   const hasBranch = await git(repoPath, ['rev-parse', '--verify', `refs/heads/${branch}`])
     .then(() => true)
@@ -122,15 +126,32 @@ export async function recoverStaleWorktree(
   await rm(worktreePath, { recursive: true, force: true })
 }
 
-/**
- * Deletes a leftover directory at a workspace path git does not know about. Refuses when
- * it grew a .git of its own: that is a repository we do not understand, not litter.
- */
-async function removeOrphanDir(worktreePath: string): Promise<void> {
-  const info = await lstat(worktreePath).catch(() => null)
-  if (info === null || !info.isDirectory()) return
-  const gitEntry = await lstat(path.join(worktreePath, '.git')).catch(() => null)
-  if (gitEntry !== null) {
+/** Only an absent path is safe to treat as already deleted; other errors must reach the caller. */
+async function lstatIfExists(target: string): Promise<Stats | null> {
+  return lstat(target).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return null
+    throw err
+  })
+}
+
+/** A stale linked-worktree pointer must name missing metadata in this repository. */
+async function isStaleWorktreePointer(repoPath: string, worktreePath: string): Promise<boolean> {
+  const contents = await readFile(path.join(worktreePath, '.git'), 'utf8')
+  const match = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(contents)
+  if (!match?.[1]) return false
+  const gitDir = path.resolve(worktreePath, match[1])
+  const commonDir = await git(repoPath, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  if (path.dirname(gitDir) !== path.join(commonDir, 'worktrees')) return false
+  return (await lstatIfExists(gitDir)) === null
+}
+
+/** Deletes checkout leftovers, while refusing standalone or unrelated repositories. */
+async function removeOrphanDir(repoPath: string, worktreePath: string): Promise<void> {
+  const info = await lstatIfExists(worktreePath)
+  if (info === null) return
+  if (!info.isDirectory()) throw new Error(`refusing to delete non-directory worktree: ${worktreePath}`)
+  const gitEntry = await lstatIfExists(path.join(worktreePath, '.git'))
+  if (gitEntry !== null && !(gitEntry.isFile() && (await isStaleWorktreePointer(repoPath, worktreePath)))) {
     throw new Error(`refusing to delete unregistered worktree dir that contains .git: ${worktreePath}`)
   }
   await rm(worktreePath, { recursive: true, force: true })
