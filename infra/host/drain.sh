@@ -14,8 +14,9 @@ printf 'Authorization: Bearer %s\n' "\$(cat /etc/loom/operator.token)" |
     --data '$DATA' http://127.0.0.1:3877/admin/drain
 SCRIPT
 )"
+ENCODED=$(printf '%s' "$REMOTE" | base64 | tr -d '\n')
 COMMAND=$(aws ssm send-command --region "$AWS_REGION" --instance-ids "$INSTANCE" --document-name AWS-RunShellScript \
-  --parameters "$(jq -nc --arg command "$REMOTE" '{commands:[$command]}')" \
+  --parameters "$(jq -nc --arg command "echo $ENCODED | base64 -d | bash" '{commands:[$command]}')" \
   --comment "Loom drain $MODE" --query Command.CommandId --output text)
 aws ssm wait command-executed --region "$AWS_REGION" --command-id "$COMMAND" --instance-id "$INSTANCE" || true
 RESULT=$(aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$COMMAND" --instance-id "$INSTANCE" --output json)
