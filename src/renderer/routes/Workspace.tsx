@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Composer } from '../components/chat/Composer'
-import { ManagedSessionNotice } from '../components/chat/ManagedSessionNotice'
+import { SubagentInspector } from '../components/chat/SubagentInspector'
 import { MessageList } from '../components/chat/MessageList'
 import { SessionTabs } from '../components/chat/SessionTabs'
 import { FileTree } from '../components/explorer/FileTree'
@@ -16,6 +16,7 @@ import { useSessions } from '../state/sessions'
 import { useUi } from '../state/ui'
 import { useCloud } from '../state/cloud'
 import { useWorkspacePower } from '../state/workspace-power'
+import { useSubagentView } from '../state/subagent-view'
 import { CloudWorkspaceBar } from '../components/cloud/CloudWorkspaceBar'
 import { MAX_SESSIONS_PER_WORKSPACE } from '../../shared/limits'
 import type { RepoScriptsInfo, WorkspaceState } from '../../shared/ipc-contract'
@@ -52,6 +53,7 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
     s.sessionsByWorkspace[workspaceId]?.find((row) => row.id === activeId)
   )
   const sessionReadOnly = readOnly || !!activeSession?.parentSessionId
+  const { child, autoHideRight } = useSubagentView()
   const unreadSeq = useSessions((s) => (activeId ? (s.unreadBySession[activeId]?.seq ?? 0) : 0))
   const transcriptLoaded = useSessions((s) => !!activeId && s.eventsBySession[activeId] !== undefined)
   const markRead = useSessions((s) => s.markRead)
@@ -177,7 +179,7 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
       const store = useSessions.getState()
       const rows = store.sessionsByWorkspace[workspaceId] ?? []
       const active = store.activeSessionByWorkspace[workspaceId] ?? null
-      const drafting = active === '' || (active === null && rows.length === 0)
+      const drafting = active === '' || (active === null && rows.every((row) => !!row.parentSessionId))
       if (drafting || rows.length >= MAX_SESSIONS_PER_WORKSPACE) return
       e.preventDefault()
       useUi.getState().openNewSession(workspaceId)
@@ -186,10 +188,6 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [workspaceId, readOnly, botWorkspace])
-  useEffect(() => {
-    setPane('chat')
-  }, [activeId])
-
   return (
     <>
       <main className="main glass">
@@ -255,10 +253,14 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
           <button
             type="button"
             className="icon-btn workspace-pane-toggle"
-            aria-pressed={rightHidden}
-            title={rightHidden ? 'Show side panel' : 'Hide side panel'}
-            aria-label={rightHidden ? 'Show side panel' : 'Hide side panel'}
-            onClick={() => setRightHidden(!rightHidden)}
+            aria-pressed={rightHidden || autoHideRight}
+            title={rightHidden || autoHideRight ? 'Show side panel' : 'Hide side panel'}
+            aria-label={rightHidden || autoHideRight ? 'Show side panel' : 'Hide side panel'}
+            onClick={() => {
+              const hidden = rightHidden || autoHideRight
+              setRightHidden(!hidden)
+              if (hidden && child) usePanels.getState().setInspectorRightFor(activeId)
+            }}
           >
             ◨
           </button>
@@ -339,26 +341,28 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
         {pane === 'terminal' ? null : pane === 'viewer' && openPath !== null ? (
           <ViewerHost workspaceId={workspaceId} />
         ) : (
-          <>
-            {!voiceStage && (
-              <MessageList
-                sessionId={activeId || undefined}
-                workspaceId={workspaceId}
-                events={events}
-                onFileOpen={onFileOpen}
-                onPrompt={(text) => useUi.getState().setDraft(text)}
-                readOnly={sessionReadOnly}
-              />
-            )}
-            {activeSession?.parentSessionId && <ManagedSessionNotice session={activeSession} />}
-            {!sessionReadOnly && (!botWorkspace || !!activeId) && (
-              <Composer
-                workspaceId={workspaceId}
-                sessionId={activeId === '' ? null : activeId}
-                disabled={!ready}
-              />
-            )}
-          </>
+          <div className="conversation-layout" data-split={!!child}>
+            <div className="parent-conversation">
+              {!voiceStage && (
+                <MessageList
+                  sessionId={activeId || undefined}
+                  workspaceId={workspaceId}
+                  events={events}
+                  onFileOpen={onFileOpen}
+                  onPrompt={(text) => useUi.getState().setDraft(text)}
+                  readOnly={sessionReadOnly}
+                />
+              )}
+              {!sessionReadOnly && (!botWorkspace || !!activeId) && (
+                <Composer
+                  workspaceId={workspaceId}
+                  sessionId={activeId === '' ? null : activeId}
+                  disabled={!ready}
+                />
+              )}
+            </div>
+            {child && <SubagentInspector key={child.id} session={child} />}
+          </div>
         )}
       </main>
       {/* Always mounted: the shell collapses this column to a 0px track when hidden,

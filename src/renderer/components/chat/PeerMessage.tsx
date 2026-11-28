@@ -1,9 +1,8 @@
 import type { SessionMessageOrigin } from '../../../shared/events'
-import { useProjects } from '../../state/projects'
-import { useSessions } from '../../state/sessions'
-import { useUi } from '../../state/ui'
 import { useToasts } from '../ui/Toast'
 import { formatStamp } from './transcript'
+import { CrossSessionBody } from './CrossSessionBody'
+import { openRelatedSession } from './session-navigation'
 
 export function PeerMessage({
   peer,
@@ -19,24 +18,7 @@ export function PeerMessage({
 
   async function openSource() {
     try {
-      const available = () =>
-        Object.values(useProjects.getState().workspacesByProject).some((rows) =>
-          rows.some((workspace) => workspace.id === peer.workspaceId)
-        )
-      if (available()) {
-        await useSessions.getState().load(peer.workspaceId)
-        const sessions = useSessions.getState()
-        if (
-          available() &&
-          sessions.sessionsByWorkspace[peer.workspaceId]?.some((session) => session.id === peer.sessionId)
-        ) {
-          sessions.setActive(peer.workspaceId, peer.sessionId)
-          useUi.getState().setVoiceMode(false)
-          useUi.getState().navigate({ name: 'workspace', workspaceId: peer.workspaceId })
-          useUi.setState({ workspacePane: 'chat' })
-          return
-        }
-      }
+      if (await openRelatedSession(peer.workspaceId, peer.sessionId)) return
       useToasts.getState().push('Source session is closed or unavailable', 'err')
     } catch {
       useToasts.getState().push('Could not open source session', 'err')
@@ -44,26 +26,24 @@ export function PeerMessage({
   }
 
   return (
-    <details className="chat-peer" open>
+    <details className="chat-peer">
       <summary>
         <svg className="icon chat-chevron" viewBox="0 0 16 16" aria-hidden="true">
           <path d="m6 4 4 4-4 4" />
         </svg>
         <span>Interaction with session</span>
+        <span className="chat-peer-source">{title}</span>
+      </summary>
+      <div className="chat-peer-content">
         <button
           type="button"
           className="chat-peer-source"
           aria-label={`Open session ${title}`}
           title={`Open session ${peer.sessionId}`}
-          onClick={(event) => {
-            event.preventDefault()
-            void openSource()
-          }}
+          onClick={() => void openSource()}
         >
-          <em>{title}</em>
+          Open source session
         </button>
-      </summary>
-      <div className="chat-peer-content">
         <div className="chat-peer-meta">
           {at !== undefined && (
             <>
@@ -75,7 +55,7 @@ export function PeerMessage({
             {shortId}
           </span>
         </div>
-        <div className="chat-peer-body">{peer.body ?? text}</div>
+        <CrossSessionBody text={peer.body ?? text} workspaceId={peer.workspaceId} />
       </div>
     </details>
   )

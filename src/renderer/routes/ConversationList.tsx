@@ -15,7 +15,8 @@ export function ConversationList({ workspaces }: { workspaces: WorkspaceRow[] })
   async function resume(workspaceId: string) {
     try {
       const sessions = await window.loom.sessions.list(workspaceId)
-      const session = sessions.filter((s) => s.closedAt === null).at(-1) ?? sessions.at(-1)
+      const parents = sessions.filter((session) => !session.parentSessionId)
+      const session = parents.filter((s) => s.closedAt === null).at(-1) ?? parents.at(-1)
       if (session !== undefined) setActive(workspaceId, session.id)
     } catch {
       // Opening the workspace still allows its own session loader to recover.

@@ -15,6 +15,7 @@
 
   --text: #f4f4f5;
   --text-muted: #a3a3ad;
+  --text-interaction: #c7c7ce;
   /* 5.2:1 on --panel-solid, so faint labels still clear the 4.5:1 muted floor. */
   --text-faint: #8b8b95;
   --on-accent: #fff;

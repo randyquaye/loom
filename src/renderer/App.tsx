@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect } from 'react'
 import { CommandPalette } from './components/ui/CommandPalette'
 import { ModalHost } from './components/ui/ModalHost'
 import { NotificationCards } from './components/notifications/NotificationCards'
@@ -14,6 +14,7 @@ import { Workspace } from './routes/Workspace'
 import { watchBotAccess } from './routes/settings/BotsPage'
 import { SIDEBAR_DEFAULT, SIDEBAR_MIN, sidebarMax, usePanels } from './state/panels'
 import { useUi } from './state/ui'
+import { useSubagentView } from './state/subagent-view'
 
 export function App() {
   useEffect(watchBotAccess, [])
@@ -26,10 +27,18 @@ export function App() {
   const commit = usePanels((s) => s.commit)
   const leftHidden = usePanels((s) => s.leftHidden)
   const rightHidden = usePanels((s) => s.rightHidden)
+  const { child, parentId, autoHideRight } = useSubagentView()
+  const workspacePane = useUi((s) => s.workspacePane)
+  useLayoutEffect(() => {
+    usePanels.getState().setInspectorParentId(child && workspacePane === 'chat' ? (parentId ?? null) : null)
+  }, [child, parentId, workspacePane])
+  useEffect(() => {
+    if (!child) usePanels.getState().setInspectorRightFor(null)
+  }, [child])
   // The sidebars hide only on workspace routes: everywhere else the sidebar is the navigation.
   const isWorkspace = route.name === 'workspace'
   const withLeft = !(isWorkspace && leftHidden)
-  const withRight = isWorkspace && !rightHidden
+  const withRight = isWorkspace && !rightHidden && !autoHideRight
 
   // The right pane joins the grid on workspace routes; re-clamp so the center keeps its minimum.
   useEffect(() => {

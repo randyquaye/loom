@@ -214,7 +214,20 @@ function assertSessionCapacity(db: Database.Database, workspaceId: string): void
   }
 }
 
-export function listSessions(db: Database.Database, workspaceId: string): SessionRow[] {
+export function listSessions(
+  db: Database.Database,
+  workspaceId: string,
+  parentSessionId?: string
+): SessionRow[] {
+  if (parentSessionId !== undefined) {
+    return db
+      .prepare(
+        `SELECT ${SESSION_COLUMNS} FROM sessions WHERE closed_at IS NULL AND parent_session_id IN
+         (SELECT id FROM sessions WHERE id=? AND workspace_id=? AND closed_at IS NULL)
+         ORDER BY created_at, rowid`
+      )
+      .all(parentSessionId, workspaceId) as SessionRow[]
+  }
   const rows = db
     .prepare(
       `SELECT ${SESSION_COLUMNS} FROM sessions WHERE workspace_id = ? AND closed_at IS NULL ORDER BY created_at`

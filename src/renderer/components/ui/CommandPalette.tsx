@@ -127,6 +127,7 @@ function useCommands(): Command[] {
               .then(async (row) => {
                 await sessions.load(workspaceId)
                 sessions.setActive(workspaceId, row.id)
+                useUi.setState({ workspacePane: 'chat' })
                 push('Forked session')
               })
               .catch((err: unknown) => push(`Fork failed: ${String(err)}`, 'err'))

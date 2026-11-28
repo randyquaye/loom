@@ -19,6 +19,7 @@ export const TERM_DEFAULT = 260
 export const TREE_MIN = 160
 /** The chat/viewer column never resizes below this while the window can afford it. */
 export const CENTER_MIN = 480
+const INSPECTOR_MIN = 800
 /** The shell is full-bleed; only splitter columns consume horizontal space. */
 const SPLITTER_W = 8
 
@@ -69,6 +70,11 @@ interface PanelsState {
   /** Sidebar / side-panel visibility on workspace routes, persisted per machine. */
   leftHidden: boolean
   rightHidden: boolean
+  /** Explicitly revealing files overrides automatic inspector hiding for this parent. */
+  inspectorRightFor: string | null
+  setInspectorRightFor(parentId: string | null): void
+  inspectorParentId: string | null
+  setInspectorParentId(parentId: string | null): void
   setLeftHidden(on: boolean): void
   setRightHidden(on: boolean): void
   /** Terminal height inside the right pane, including its tab bar. */
@@ -85,6 +91,19 @@ interface PanelsState {
   commit(): void
 }
 
+export function inspectorHidesRight(
+  s: Pick<
+    PanelsState,
+    'inspectorParentId' | 'inspectorRightFor' | 'viewportW' | 'leftHidden' | 'sidebarW' | 'rightW'
+  >
+): boolean {
+  return (
+    s.inspectorParentId !== null &&
+    s.inspectorRightFor !== s.inspectorParentId &&
+    s.viewportW - (s.leftHidden ? 0 : s.sidebarW + SPLITTER_W) - s.rightW - SPLITTER_W < INSPECTOR_MIN
+  )
+}
+
 /** Shell column widths and the terminal height, persisted per machine and clamped on read and write. */
 export const usePanels = create<PanelsState>((set, get) => ({
   sidebarW: stored(SIDEBAR_KEY, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX),
@@ -93,6 +112,10 @@ export const usePanels = create<PanelsState>((set, get) => ({
   withRight: false,
   leftHidden: storedFlag(LEFT_HIDDEN_KEY),
   rightHidden: storedFlag(RIGHT_HIDDEN_KEY),
+  inspectorRightFor: null,
+  setInspectorRightFor: (inspectorRightFor) => set({ inspectorRightFor }),
+  inspectorParentId: null,
+  setInspectorParentId: (inspectorParentId) => set({ inspectorParentId }),
   // The pane is shorter than the window, so this only bounds the read until it is measured.
   termH: stored(TERM_KEY, TERM_DEFAULT, TERM_MIN, Math.max(TERM_MIN, window.innerHeight)),
   paneH: window.innerHeight,
@@ -127,9 +150,10 @@ export const usePanels = create<PanelsState>((set, get) => ({
   fit: () => {
     const viewportW = window.innerWidth
     const s = { ...get(), viewportW }
+    const withRight = s.withRight && !inspectorHidesRight(s)
     // The right pane gives way first; the sidebar keeps the navigation readable.
-    const rightW = s.withRight ? clamp(s.rightW, RIGHT_MIN, rightMax(s)) : s.rightW
-    const sidebarW = clamp(s.sidebarW, SIDEBAR_MIN, sidebarMax({ ...s, rightW }))
+    const rightW = withRight ? clamp(s.rightW, RIGHT_MIN, rightMax(s)) : s.rightW
+    const sidebarW = clamp(s.sidebarW, SIDEBAR_MIN, sidebarMax({ ...s, rightW, withRight }))
     const termH = clamp(s.termH, TERM_MIN, termMax(s))
     const prev = get()
     if (

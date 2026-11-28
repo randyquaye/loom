@@ -11,7 +11,8 @@ test('peer input is distinct from human text, folds independently, and opens its
   const worktree = mkdtempSync(path.join(tmpdir(), 'loom-peer-ui-wt-'))
   const sourceId = 'a4f70c2b-6d18-4f29-8fb0-e1c9a34702d5'
   const recipientId = '8c2f1a34-7fb9-4afe-93a3-3cdbe642ab81'
-  const body = 'The search patch is ready. Are the keyboard navigation checks passing?'
+  const body =
+    '## Search patch\n\nThe **search patch** is ready.\n\n- Check keyboard navigation\n\n```text\n**literal code**\n```'
   const title = 'Add project search'
   const at = Date.now()
   const db = openDb(path.join(profile, 'loom.db'))
@@ -88,28 +89,34 @@ test('peer input is distinct from human text, folds independently, and opens its
     const peer = win.locator('.chat-peer')
     await expect(peer).toHaveCount(1)
     await expect(win.locator('.chat-user')).toContainText('A human wrote this.')
-    await expect(peer.locator('.chat-peer-body')).toHaveText(body)
+    await expect(peer.locator('.chat-peer-body')).toBeHidden()
+    const disclosure = peer.locator('summary')
+    await disclosure.getByText(title, { exact: true }).click()
+    await expect(peer.getByRole('heading', { name: 'Search patch' })).toBeVisible()
+    await expect(peer.locator('strong')).toHaveText('search patch')
+    await expect(peer.locator('li')).toHaveText('Check keyboard navigation')
+    await expect(peer.locator('code')).toHaveText('**literal code**')
     await expect(peer.locator('time')).toBeVisible()
     await expect(peer.locator('.chat-peer-id')).toHaveText('a4f70c')
     await expect(tabs).not.toContainText('8c2f1a')
     await win.screenshot({ path: info.outputPath('peer-expanded.png') })
 
-    const disclosure = peer.locator('summary')
     await disclosure.focus()
     await win.keyboard.press('Enter')
     await expect(peer.locator('.chat-peer-body')).toBeHidden()
     await expect(win.getByText('The focus checks pass.', { exact: false })).toBeVisible()
     await win.screenshot({ path: info.outputPath('peer-collapsed.png') })
 
-    // A source name is a separate control: navigation must not expand the interaction.
+    // Only the explicit link inside an expanded interaction navigates to its source.
+    await disclosure.click()
     await peer.getByRole('button', { name: `Open session ${title}` }).focus()
     await win.keyboard.press('Enter')
     await expect(win.locator('.chat-user')).toHaveText('The actual source transcript')
     await expect(tabs.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('aria-label', title)
     await win.locator('.ws-row', { hasText: 'fix-keyboard-navigation' }).click()
     await expect(peer).toBeVisible()
-    await disclosure.locator('span').click()
     await expect(peer.locator('.chat-peer-body')).toBeHidden()
+    await disclosure.click()
 
     // Closing the source must not turn a history link into an implicit reopen.
     await win.evaluate((id) => {
@@ -119,7 +126,7 @@ test('peer input is distinct from human text, folds independently, and opens its
     await peer.getByRole('button', { name: `Open session ${title}` }).click()
     await expect(win.locator('.toast', { hasText: 'Source session is closed or unavailable' })).toBeVisible()
     await expect(peer).toBeVisible()
-    await expect(peer.locator('.chat-peer-body')).toBeHidden()
+    await expect(peer.locator('.chat-peer-body')).toBeVisible()
     expect(
       await win.evaluate(async () => {
         const { loom } = globalThis as unknown as { loom: LoomApi }
