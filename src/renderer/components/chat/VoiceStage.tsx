@@ -1,125 +1,137 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useEffect, useId, useMemo } from 'react'
+import { ThinkingOrb, type OrbState } from 'thinking-orbs'
 import type { AgentEvent } from '../../../shared/events'
-import { utteranceOf } from '../../../shared/stt'
-import { deriveVoiceState, unspokenCounts, type VoiceActivity, type VoiceState } from '../../../shared/voice'
-import { speechPlayer } from '../../audio/playback'
-import { useSpeechStatus } from '../../audio/speechController'
+import { deriveVoiceWork, narrateVoiceWork } from '../../../shared/voice'
+import { stopSpeech, useSpeechStatus, type SpeechStatus } from '../../audio/speechController'
 import type { Talk } from '../../audio/talk'
 import { useSessions } from '../../state/sessions'
 import { useUi } from '../../state/ui'
-import { firstLine, toolSummary } from './transcript'
+import { useToasts } from '../ui/Toast'
 import './voice-stage.css'
 
 const NO_EVENTS: AgentEvent[] = []
-/** Speech RMS rarely passes ~0.25; scale so normal speech fills the orb's range. */
-const LEVEL_GAIN = 4
-const playbackLevel = () => speechPlayer.level()
 
-function activityLine(activity: VoiceActivity): string {
-  if (activity.kind === 'subagent') return `Subagent · ${activity.description}`
-  const summary = toolSummary({ kind: 'tool', id: '', name: activity.name, args: activity.args })
-  return [summary.label, summary.chip ?? summary.target].filter(Boolean).join(' ')
-}
-
-const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
-
-function statusLine(state: VoiceState, heard: string, handsFree: boolean): string {
-  switch (state.kind) {
-    case 'ready':
-      return handsFree ? 'Listening — just talk' : 'Hold Space or the orb to talk'
-    case 'listening':
-      return heard || 'Listening…'
-    case 'finalizing':
-      return heard || 'One moment…'
-    case 'thinking':
-      return 'Thinking…'
-    case 'working':
-      return activityLine(state.activity)
+function audioLine(speech: SpeechStatus): string {
+  switch (speech.phase) {
+    case 'preparing':
+      return 'Preparing voice…'
     case 'speaking':
       return 'Speaking'
+    case 'stopped':
+      return 'Speech stopped'
     case 'error':
-      return state.message
+      return 'Voice unavailable — read the transcript'
+    case 'idle':
+      return 'Voice ready'
   }
 }
 
-/** Writes smoothed loudness into --level each frame, bypassing React so 60 updates/s cost no renders. */
-function useLevel(ref: RefObject<HTMLElement | null>, read: (() => number) | null): void {
-  useEffect(() => {
-    const el = ref.current
-    if (el === null) return
-    el.style.setProperty('--level', '0')
-    if (read === null) return
-    let smooth = 0
-    let frame = 0
-    const tick = () => {
-      smooth += (Math.min(1, read() * LEVEL_GAIN) - smooth) * 0.3
-      el.style.setProperty('--level', smooth.toFixed(3))
-      frame = requestAnimationFrame(tick)
-    }
-    frame = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(frame)
-  }, [ref, read])
+function microphoneLine(talk: Talk, speaking: boolean): string {
+  if (talk.handsFree && speaking && !talk.interruptible) return 'Microphone paused during speech'
+  if (talk.phase === 'finalizing') return 'Finalizing your words…'
+  if (talk.phase === 'capturing') return 'Listening'
+  if (talk.handsFree) return 'Listening hands-free'
+  return 'Hold Space or the mic to talk'
 }
 
-/**
- * Audio-first view of the active session: the orb is the hold-to-talk control and follows
- * whichever voice is audible; one status line replaces the transcript; your last message is
- * the only conversation text shown.
- */
-export function VoiceStage({ sessionId, talk }: { sessionId: string; talk: Talk }) {
+/** The orb carries visual status; the ordinary chat remains the only transcript. */
+export function VoiceStage({
+  sessionId,
+  talk,
+  disabled = false
+}: {
+  sessionId: string
+  talk: Talk
+  disabled?: boolean
+}) {
   const events = useSessions((s) => s.eventsBySession[sessionId]) ?? NO_EVENTS
+  const voiceEnabled = useUi((s) => s.voiceEnabled)
   const speech = useSpeechStatus()
-  const state = deriveVoiceState(events, talk.phase, speech.speaking)
-  const lastAsked = firstLine(events.findLast((e) => e.type === 'user.text')?.text)
-  const note = talk.stt.error ?? (speech.fallback === null ? null : `System voice: ${speech.fallback}`)
-  const counts = unspokenCounts(events)
-  const eyes =
-    counts === null
-      ? []
-      : [
-          counts.codeBlocks > 0 ? plural(counts.codeBlocks, 'code block') : null,
-          counts.fileEdits > 0 ? plural(counts.fileEdits, 'file edit') : null
-        ].filter((label) => label !== null)
-  const orb = useRef<HTMLButtonElement>(null)
-  useLevel(orb, state.kind === 'listening' ? talk.micLevel : state.kind === 'speaking' ? playbackLevel : null)
-
+  const work = useMemo(() => deriveVoiceWork(events), [events])
+  const workLabel = useMemo(() => narrateVoiceWork(events), [events])
+  const push = useToasts((s) => s.push)
+  const error = talk.stt.error ?? speech.error
+  useEffect(() => {
+    if (error !== null) push(error, 'err')
+  }, [error, push])
+  const output = voiceEnabled ? audioLine(speech) : 'Voice replies off'
+  const input = microphoneLine(talk, speech.speaking)
+  const descriptionId = useId()
+  const description = [error, output, workLabel, input].filter(Boolean).join('. ')
+  const outputPending = speech.phase === 'preparing' || speech.phase === 'speaking'
+  const capturing = !talk.handsFree && talk.phase === 'capturing'
+  const microphonePaused = talk.handsFree && speech.speaking && !talk.interruptible
+  const acceptedCapture = talk.phase === 'capturing' && !microphonePaused && !disabled
+  const orbError = error !== null || work.kind === 'error'
+  const waiting = work.pendingQuestions.some((question) => question.blocking)
+  // Motion consumes the existing facts without keeping separate task state.
+  let orbState: OrbState = 'breathing'
+  let orbPaused = true
+  if (acceptedCapture) {
+    orbState = 'listening'
+    orbPaused = false
+  } else if (orbError || waiting) {
+    orbState = 'shaping'
+  } else {
+    if (speech.speaking) orbState = 'composing'
+    else if (speech.phase === 'preparing' || talk.phase === 'finalizing') orbState = 'connecting'
+    else if (work.toolCount > 0 || work.childCount > 0) orbState = 'working'
+    else if (work.kind === 'thinking') orbState = 'solving'
+    orbPaused = orbState === 'breathing'
+  }
   return (
-    <div className="voice-stage" data-state={state.kind} data-hands-free={talk.handsFree}>
+    <section
+      className="voice-stage"
+      aria-label="Voice conversation"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return
+        event.preventDefault()
+        if (talk.phase === 'capturing' || talk.phase === 'finalizing') talk.cancel()
+        else stopSpeech()
+      }}
+    >
       <button
-        ref={orb}
         type="button"
         className="voice-orb"
-        aria-label={talk.phase === 'idle' ? 'Hold to talk' : 'Release to finish'}
-        onPointerDown={() => void talk.press()}
-        onPointerUp={() => void talk.release()}
-        onPointerLeave={() => {
-          if (talk.phase === 'capturing') void talk.release()
+        disabled={disabled || (talk.handsFree && !outputPending)}
+        aria-label={talk.handsFree ? 'Interrupt voice reply' : capturing ? 'Finish talking' : 'Start talking'}
+        aria-describedby={descriptionId}
+        title={description}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return
+          event.currentTarget.setPointerCapture(event.pointerId)
+          void talk.press()
         }}
-      />
-      <p className="voice-status" role="status">
-        {statusLine(state, utteranceOf(talk.stt), talk.handsFree)}
-      </p>
-      {note !== null && <p className="voice-note">{note}</p>}
-      {eyes.length > 0 && (
-        <div className="voice-eyes" role="group" aria-label="Not spoken">
-          {eyes.map((label) => (
-            <button
-              key={label}
-              type="button"
-              className="chip"
-              title="Not spoken: open the transcript"
-              onClick={() => useUi.getState().setVoiceMode(false)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        onPointerUp={(event) => {
+          if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+          event.currentTarget.releasePointerCapture(event.pointerId)
+          void talk.release()
+        }}
+        onPointerCancel={talk.cancel}
+        onClick={(event) => {
+          if (event.detail !== 0) return
+          if (capturing) void talk.release()
+          else void talk.press()
+        }}
+      >
+        <ThinkingOrb
+          state={orbState}
+          size={64}
+          theme="dark"
+          paused={disabled || orbPaused}
+          aria-hidden="true"
+          className="voice-orb-canvas"
+          {...(orbState === 'shaping' ? { opts: { shape: orbError ? 1 : 2 } } : {})}
+        />
+      </button>
+      <span id={descriptionId} className="voice-status-description" role="status" aria-atomic="true">
+        {description}
+      </span>
+      {!talk.handsFree && (talk.phase === 'capturing' || talk.phase === 'finalizing') && (
+        <button type="button" className="btn btn-ghost" onClick={talk.cancel}>
+          Cancel recording
+        </button>
       )}
-      {lastAsked !== '' && (
-        <p className="voice-last" title={lastAsked}>
-          {lastAsked}
-        </p>
-      )}
-    </div>
+    </section>
   )
 }

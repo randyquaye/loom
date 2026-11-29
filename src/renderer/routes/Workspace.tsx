@@ -58,8 +58,6 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
   const transcriptLoaded = useSessions((s) => !!activeId && s.eventsBySession[activeId] !== undefined)
   const markRead = useSessions((s) => s.markRead)
   const events = useSessions((s) => (activeId ? s.eventsBySession[activeId] : undefined)) ?? []
-  // Voice mode replaces the transcript only once there is a session to talk to.
-  const voiceStage = useUi((s) => s.voiceMode) && !!activeId && !sessionReadOnly
   const load = useSessions((s) => s.load)
   const loadTree = useFiles((s) => s.loadTree)
   const openAt = useFiles((s) => s.openAt)
@@ -122,7 +120,6 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
         activeId &&
         transcriptLoaded &&
         pane === 'chat' &&
-        !voiceStage &&
         document.hasFocus() &&
         document.visibilityState === 'visible'
       ) {
@@ -138,7 +135,7 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
       window.removeEventListener('focus', read)
       document.removeEventListener('visibilitychange', read)
     }
-  }, [activeId, transcriptLoaded, pane, voiceStage, unreadSeq, markRead, push])
+  }, [activeId, transcriptLoaded, pane, unreadSeq, markRead, push])
 
   useEffect(() => {
     if (filesReady) void loadTree(workspaceId)
@@ -343,16 +340,14 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
         ) : (
           <div className="conversation-layout" data-split={!!child}>
             <div className="parent-conversation">
-              {!voiceStage && (
-                <MessageList
-                  sessionId={activeId || undefined}
-                  workspaceId={workspaceId}
-                  events={events}
-                  onFileOpen={onFileOpen}
-                  onPrompt={(text) => useUi.getState().setDraft(text)}
-                  readOnly={sessionReadOnly}
-                />
-              )}
+              <MessageList
+                sessionId={activeId || undefined}
+                workspaceId={workspaceId}
+                events={events}
+                onFileOpen={onFileOpen}
+                onPrompt={(text) => useUi.getState().setDraft(text)}
+                readOnly={sessionReadOnly}
+              />
               {!sessionReadOnly && (!botWorkspace || !!activeId) && (
                 <Composer
                   workspaceId={workspaceId}

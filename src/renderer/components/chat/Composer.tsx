@@ -12,7 +12,13 @@ import { watchSessionQueue } from '../../state/session-queue'
 import { useAttachmentDrop } from '../../hooks/useAttachmentDrop'
 import { useUi } from '../../state/ui'
 import { useTalk } from '../../audio/talk'
-import { useSpeech } from '../../audio/speechController'
+import {
+  handleVoiceCommand,
+  receiveVoiceInput,
+  stopSpeech,
+  useSpeech,
+  useSpeechStatus
+} from '../../audio/speechController'
 import { talkHandoff, utteranceOf } from '../../../shared/stt'
 import { useToasts } from '../ui/Toast'
 import { WeaveMark } from '../ui/WeaveMark'
@@ -307,6 +313,21 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
   )
 }
 
+/** Keep output cancellation beside task controls, outside the scrolling conversation. */
+function StopSpeakingButton() {
+  const { phase } = useSpeechStatus()
+  return (
+    <button
+      type="button"
+      className="btn btn-ghost composer-tool"
+      disabled={phase !== 'preparing' && phase !== 'speaking'}
+      onClick={stopSpeech}
+    >
+      Stop speaking
+    </button>
+  )
+}
+
 function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled: boolean }) {
   const drop = useAttachmentDrop(sessionId, disabled)
   const attached = useUi((state) => state.attachmentsBySession[sessionId]) ?? []
@@ -330,12 +351,12 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
   const steerByDefault = usePreferences((s) => s.steerByDefault)
   const push = useToasts((s) => s.push)
   const { text, setText, ref } = useComposeText(sessionId)
-  const talk = useTalk(sessionId, (utterance, handsFree) => {
+  const talk = useTalk(sessionId, (utterance) => {
+    if (handleVoiceCommand(utterance)) return
     const ui = useUi.getState()
-    // Voice mode hides the draft, so speech must not be appended to it and vanish; hands-free
-    // queues behind a running turn so background talk can never cut the agent off.
+    // Both capture modes queue ordinary speech. Only an explicit Send now interrupts work.
     if (ui.voiceMode) {
-      void sendSpoken(utterance, running && !handsFree)
+      void sendSpoken(utterance)
       return
     }
     const draft = ui.draftBySession[sessionId] ?? text
@@ -346,22 +367,21 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
       setText(draft.trim() === '' ? utterance : `${draft}\n${utterance}`)
       return
     }
-    setText(utterance)
-    if (handoff.interrupt) void submitNow()
-    else void submit()
+    void sendSpoken(utterance)
   })
   const voiceEnabled = useUi((s) => s.voiceEnabled)
   const setVoiceEnabled = useUi((s) => s.setVoiceEnabled)
   const voiceMode = useUi((s) => s.voiceMode)
   const setVoiceMode = useUi((s) => s.setVoiceMode)
-  const { setHandsFree, press, release } = talk
+  const { setHandsFree, setInterruptible, press, release, cancel: cancelCapture } = talk
   // Voice mode hides the text box until you type; it returns to hidden once empty and blurred.
   const [typing, setTyping] = useState(false)
   useEffect(() => {
     if (voiceMode) return
     setHandsFree(false)
+    setInterruptible(false)
     setTyping(false)
-  }, [voiceMode, setHandsFree])
+  }, [voiceMode, setHandsFree, setInterruptible])
 
   // ⌘⇧V toggles voice mode; only a session composer has a conversation to talk to.
   useEffect(() => {
@@ -379,36 +399,69 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
   // the text box focused in time for that keystroke to land in it.
   useEffect(() => {
     if (!voiceMode) return
-    const inField = (target: EventTarget | null) =>
+    let holdingSpace = false
+    const interactive = (target: EventTarget | null) =>
       target instanceof HTMLElement &&
-      (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+      (target.isContentEditable ||
+        target.closest(
+          'button, input, textarea, select, a, summary, [role="button"], [role="menuitem"], [role="radio"], [role="checkbox"], [role="tab"], .xterm'
+        ) !== null)
     const down = (e: KeyboardEvent) => {
-      if (inField(e.target) || e.metaKey || e.ctrlKey || e.altKey) return
+      if (disabled || e.defaultPrevented || interactive(e.target) || e.metaKey || e.ctrlKey || e.altKey)
+        return
       if (e.code === 'Space') {
         e.preventDefault()
-        if (!e.repeat) void press()
+        if (!e.repeat) {
+          holdingSpace = true
+          void press()
+        }
       } else if (e.key.length === 1) {
         flushSync(() => setTyping(true))
         ref.current?.focus()
       }
     }
     const up = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || inField(e.target)) return
+      if (e.code !== 'Space' || !holdingSpace) return
+      holdingSpace = false
       e.preventDefault()
       void release()
     }
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
+    const blur = () => {
+      if (!holdingSpace) return
+      holdingSpace = false
+      cancelCapture()
+    }
+    window.addEventListener('blur', blur)
     return () => {
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
+      window.removeEventListener('blur', blur)
+      if (holdingSpace) cancelCapture()
     }
-  }, [voiceMode, press, release, ref])
+  }, [voiceMode, disabled, press, release, cancelCapture, ref])
   useSpeech(sessionId)
   const [queue, setQueue] = useState<QueuedMessage[]>([])
   const [removing, setRemoving] = useState(false)
   const queueRequest = useRef({ revision: 0, removing: false, active: false })
   const busy = running
+  const [stopping, setStopping] = useState(false)
+  const stopPending = useRef(false)
+
+  async function stopTask() {
+    if (stopPending.current) return
+    stopPending.current = true
+    setStopping(true)
+    try {
+      await cancel(sessionId)
+    } catch (err) {
+      push(`Cancel failed: ${String(err)}`, 'err')
+    } finally {
+      stopPending.current = false
+      setStopping(false)
+    }
+  }
 
   useEffect(() => {
     const request = queueRequest.current
@@ -496,11 +549,11 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
     return deliver(running && canSteer && steerByDefault ? 'steer' : 'queue')
   }
 
-  async function sendSpoken(utterance: string, interrupt: boolean) {
-    if (disabled) return
+  async function sendSpoken(utterance: string) {
+    if (disabled || utterance.trim() === '') return
+    receiveVoiceInput(utterance)
     try {
-      if (interrupt) await window.loom.sessions.sendNow(sessionId, utterance, [])
-      else await window.loom.sessions.send(sessionId, utterance, [])
+      await window.loom.sessions.send(sessionId, utterance, [])
     } catch (err) {
       push(sendFailure(err), 'err')
     }
@@ -516,6 +569,7 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
       className="composer composer-session"
       data-voice={voiceMode}
       data-typing={typing}
+      data-busy={busy}
       {...drop.handlers}
       data-dropping={drop.dragging}
     >
@@ -524,7 +578,7 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
           Drop text files or images
         </div>
       )}
-      {voiceMode && <VoiceStage sessionId={sessionId} talk={talk} />}
+      {voiceMode && <VoiceStage sessionId={sessionId} talk={talk} disabled={disabled} />}
       <div className="composer-queue-slot">
         <ol
           className="composer-queue"
@@ -624,6 +678,17 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
             </>
           )}
           <span className="grow" />
+          {voiceMode && <StopSpeakingButton />}
+          {busy && (text.trim() !== '' || attached.length > 0) && (
+            <button
+              type="button"
+              className="btn btn-ghost composer-sendnow"
+              title="Interrupt the current task and send this message now"
+              onClick={() => void submitNow()}
+            >
+              Send now
+            </button>
+          )}
           <AttachPicker
             workspaceId={session?.workspaceId ?? ''}
             sessionId={sessionId}
@@ -651,6 +716,17 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
               Hands-free
             </button>
           )}
+          {voiceMode && talk.handsFree && (
+            <button
+              type="button"
+              className="btn btn-ghost composer-tool"
+              aria-pressed={talk.interruptible}
+              title="Headphones only: allows spoken interruption during replies; turns off after two consecutive interruptions"
+              onClick={() => talk.setInterruptible(!talk.interruptible)}
+            >
+              Headphones interruption
+            </button>
+          )}
           <button
             type="button"
             className="composer-icon voice-mode-btn"
@@ -668,24 +744,33 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
             disabled={disabled}
             title={talk.phase === 'idle' ? 'Hold to talk' : 'Release to finish'}
             aria-label={talk.phase === 'idle' ? 'Hold to talk' : 'Release to finish'}
-            onPointerDown={() => void talk.press()}
-            onPointerUp={() => void talk.release()}
-            onPointerLeave={() => {
+            onPointerDown={(event) => {
+              if (event.button !== 0) return
+              event.currentTarget.setPointerCapture(event.pointerId)
+              void talk.press()
+            }}
+            onPointerUp={(event) => {
+              if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+              event.currentTarget.releasePointerCapture(event.pointerId)
+              void talk.release()
+            }}
+            onPointerCancel={talk.cancel}
+            onClick={(event) => {
+              // Keyboard and assistive activation offer start/finish without holding.
+              if (event.detail !== 0) return
               if (talk.phase === 'capturing') void talk.release()
+              else void talk.press()
             }}
           >
             <MicIcon />
           </button>
           <button
             className="send-btn"
-            onClick={() =>
-              busy
-                ? void cancel(sessionId).catch((err: unknown) => push(`Cancel failed: ${String(err)}`, 'err'))
-                : void submit()
-            }
-            disabled={disabled || (!busy && text.trim() === '' && attached.length === 0)}
-            title={busy ? 'Stop turn' : 'Send'}
-            aria-label={busy ? 'Stop turn' : 'Send'}
+            onClick={() => (busy ? void stopTask() : void submit())}
+            disabled={disabled || stopping || (!busy && text.trim() === '' && attached.length === 0)}
+            title={busy ? 'Stop task' : 'Send'}
+            aria-label={stopping ? 'Stopping task' : busy ? 'Stop task' : 'Send'}
+            aria-busy={stopping}
           >
             <svg viewBox="0 0 16 16" aria-hidden="true">
               {busy ? (
@@ -694,6 +779,7 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
                 <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
               )}
             </svg>
+            {voiceMode && busy && <span>{stopping ? 'Stopping task…' : 'Stop task'}</span>}
           </button>
         </div>
       </ComposerBox>

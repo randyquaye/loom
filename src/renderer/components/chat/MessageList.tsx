@@ -206,6 +206,7 @@ export function MessageList({
     <div
       ref={listRef}
       className="chat-list"
+      aria-label="Conversation transcript"
       onScroll={(e) => {
         const el = e.currentTarget
         followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_SLACK

@@ -9,7 +9,7 @@ import { createLevelMeter, rmsLevel } from './level'
 export class PcmPlayer {
   private ctx: AudioContext | null = null
   private meter: AnalyserNode | null = null
-  private queue: AudioBuffer[] = []
+  private queue: { buffer: AudioBuffer; onStart?: () => void }[] = []
   private current: AudioBufferSourceNode | null = null
   private playing = false
   private announced = false
@@ -37,7 +37,7 @@ export class PcmPlayer {
     for (const listener of this.listeners) listener()
   }
 
-  enqueue(base64: string): void {
+  enqueue(base64: string, onStart?: () => void): void {
     const ctx = this.context()
     const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
     const pcm = new Int16Array(bytes.buffer)
@@ -45,8 +45,23 @@ export class PcmPlayer {
     for (let i = 0; i < pcm.length; i += 1) floats[i] = (pcm[i] ?? 0) / 0x7fff
     const buffer = ctx.createBuffer(1, floats.length, 24000)
     buffer.copyToChannel(floats, 0)
-    this.queue.push(buffer)
+    this.queue.push(onStart ? { buffer, onStart } : { buffer })
     if (!this.playing) this.playNext()
+    this.notify()
+  }
+
+  /** Local receipt sound shares the output queue and never speaks over an existing reply. */
+  receipt(): void {
+    if (this.speaking) return
+    const ctx = this.context()
+    const buffer = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.045), ctx.sampleRate)
+    const samples = buffer.getChannelData(0)
+    for (let i = 0; i < samples.length; i++) {
+      const envelope = Math.sin((Math.PI * i) / samples.length)
+      samples[i] = 0.035 * envelope * Math.sin((2 * Math.PI * 660 * i) / ctx.sampleRate)
+    }
+    this.queue.push({ buffer })
+    this.playNext()
     this.notify()
   }
 
@@ -61,8 +76,8 @@ export class PcmPlayer {
   }
 
   private playNext(): void {
-    const buffer = this.queue.shift()
-    if (buffer === undefined) {
+    const item = this.queue.shift()
+    if (item === undefined) {
       this.playing = false
       this.notify()
       return
@@ -70,13 +85,14 @@ export class PcmPlayer {
     this.playing = true
     const ctx = this.context()
     const source = ctx.createBufferSource()
-    source.buffer = buffer
+    source.buffer = item.buffer
     source.onended = () => {
       if (this.current === source) this.playNext()
     }
     source.connect(this.meter ?? ctx.destination)
     this.current = source
     source.start()
+    item.onStart?.()
   }
 
   stop(): void {
