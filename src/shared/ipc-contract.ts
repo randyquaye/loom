@@ -954,6 +954,10 @@ export const SESSION_QUEUE_CHANNEL = 'session:queue'
 export interface QueuedMessage {
   id: string
   text: string
+  source?: 'subagent'
+  waitingFor?: string
+  canDeliver?: boolean
+  deliveryError?: string
 }
 export interface SessionQueuePush {
   sessionId: string

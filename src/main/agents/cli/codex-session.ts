@@ -9,6 +9,7 @@ import {
 } from '../../../shared/questions'
 import type { WorkspaceRuntime } from '../../runtime'
 import type { RunningSession } from '../types'
+import { SteeringUnavailableError } from '../steering'
 import { createEventQueue } from '../queue'
 import { assertSessionOpts } from './args'
 import { openCodexThread } from './codex-app-server'
@@ -164,13 +165,14 @@ export function startCodexSession(
     messageId?: string
   ): Promise<void> {
     const current = active
-    if (current === undefined || closed) return Promise.reject(new Error('There is no active turn to steer'))
+    if (current === undefined || closed)
+      return Promise.reject(new SteeringUnavailableError('There is no active turn to steer'))
     const work = steering
       .catch(() => undefined)
       .then(async () => {
         await Promise.race([current.startSettled, current.done])
         if (closed || active !== current || connection === undefined)
-          throw new Error('The turn ended before guidance was delivered')
+          throw new SteeringUnavailableError('The turn ended before guidance was delivered')
         await connection.rpc.request('turn/steer', {
           threadId,
           expectedTurnId: current.id,

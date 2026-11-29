@@ -11,6 +11,7 @@ import { validateQuestionAnswers, visibleQuestionAnswers } from '../../../shared
 import { addUsageCounts, type UsageCounts } from '../../../shared/usage'
 import { createEventQueue } from '../queue'
 import type { RunningSession } from '../types'
+import { SteeringUnavailableError } from '../steering'
 import { buildClaudeArgs } from './args'
 import { claudeUsage, createClaudeParser } from './parse-claude'
 import { errorEvent, list, str, sub, tryParseRecord, type Rec } from './record'
@@ -101,7 +102,7 @@ export function startClaudeSession(
     for (const id of questions.keys()) resolveQuestion(id)
     for (const [id, pending] of guidance) {
       guidance.delete(id)
-      pending.reject(new Error('The turn ended before guidance was acknowledged'))
+      pending.reject(new SteeringUnavailableError('The turn ended before guidance was acknowledged'))
     }
     queue.push({ type: 'turn.done', turnId: turn.id, stopReason: turn.cancelled ? 'cancelled' : reason })
     turn.finish()
@@ -346,12 +347,14 @@ export function startClaudeSession(
     },
     steer(text, images = [], messageId) {
       const turn = active
-      if (turn === undefined || closed) return Promise.reject(new Error('There is no active turn to steer'))
+      if (turn === undefined || closed)
+        return Promise.reject(new SteeringUnavailableError('There is no active turn to steer'))
       const work = steering
         .catch(() => undefined)
         .then(async () => {
           await Promise.race([connect(), turn.done])
-          if (active !== turn || closed) throw new Error('The turn ended before guidance was delivered')
+          if (active !== turn || closed)
+            throw new SteeringUnavailableError('The turn ended before guidance was delivered')
           const id = randomUUID()
           await new Promise<void>((resolve, reject) => {
             guidance.set(id, {

@@ -9,6 +9,7 @@ import { questionAnswer, type AgentEvent, type QuestionAnswer } from '../../shar
 import { EFFORTS } from '../../shared/models'
 import { openTurn } from '../../shared/turn-state'
 import { getBackend } from '../agents/registry'
+import { isSteeringUnavailable } from '../agents/steering'
 import { runtimeFor } from '../runtime'
 import { writeAttachment } from '../context/materialize'
 import {
@@ -423,7 +424,7 @@ export function createSessionSubagents(options: Options) {
     const running = sessionActivity().bySession[child] !== undefined
     const assignments = db
       .prepare(
-        'SELECT id,operation,state,result,notification_id AS notificationId,accepted_at AS acceptedAt FROM subagent_requests WHERE child_id=? ORDER BY accepted_at,rowid'
+        "SELECT id,operation,state,result,notification_id AS notificationId,accepted_at AS acceptedAt,json_extract(response,'$.mode') AS mode FROM subagent_requests WHERE child_id=? ORDER BY accepted_at,rowid"
       )
       .all(child) as Array<{
       id: string
@@ -432,6 +433,7 @@ export function createSessionSubagents(options: Options) {
       result: string | null
       notificationId: string | null
       acceptedAt: number
+      mode: string | null
     }>
     const received = new Set(
       (
@@ -443,37 +445,44 @@ export function createSessionSubagents(options: Options) {
           .all(parent) as Array<{ id: string }>
       ).map((row) => row.id)
     )
-    const parentQueue = new Set(sessionQueue(parent).map((item) => item.id))
-    const latest = assignments.at(-1)
-    const state =
-      !running && latest?.state === 'failed'
-        ? 'failed'
-        : paused(child)
-          ? 'paused'
-          : questions.some((event) => event.type === 'question.requested' && event.blocking)
-            ? 'waiting'
-            : running
-              ? 'running'
-              : queue.length
-                ? 'queued'
-                : 'idle'
+    const parentQueue = new Map(sessionQueue(parent).map((item) => [item.id, item]))
+    const latest = assignments.findLast(
+      (assignment) =>
+        ['spawn', 'send', 'interrupt'].includes(assignment.operation) ||
+        ['sent', 'queued'].includes(assignment.mode ?? '')
+    )
+    const ended = history.findLast((event) => event.type === 'turn.done')
+    const failed =
+      latest?.state === 'failed' ||
+      (ended?.type === 'turn.done' && ['error', 'limit'].includes(ended.stopReason))
+    let state = 'idle'
+    if (!running && failed) state = 'failed'
+    else if (paused(child)) state = 'paused'
+    else if (questions.some((event) => event.type === 'question.requested' && event.blocking))
+      state = 'waiting'
+    else if (running) state = 'running'
+    else if (queue.length) state = 'queued'
     const delivery = (assignment: (typeof assignments)[number]) => {
       if (assignment.notificationId === null) return null
       if (received.has(assignment.id)) return { state: 'delivered', reason: null }
       if (paused(parent)) return { state: 'held', reason: 'parent_paused' }
       if (!canContinue(parent)) return { state: 'held', reason: 'continuation_limit' }
-      if (parentQueue.has(assignment.notificationId))
+      const queued = parentQueue.get(assignment.notificationId)
+      if (queued)
         return {
-          state: 'queued',
-          reason: sessionActivity().bySession[parent] ? 'parent_busy' : 'queue_waiting'
+          state: queued.deliveryError ? 'held' : 'queued',
+          reason: queued.deliveryError
+            ? 'provider_rejected'
+            : sessionActivity().bySession[parent]
+              ? 'parent_busy'
+              : 'queue_waiting'
         }
       if (parentQueue.size >= 50) return { state: 'held', reason: 'parent_queue_full' }
-      return {
-        state: db.prepare('SELECT 1 FROM pending_deliveries WHERE id=?').get(assignment.notificationId)
-          ? 'delivering'
-          : 'pending',
-        reason: null
-      }
+      if (db.prepare('SELECT 1 FROM pending_deliveries WHERE id=?').get(assignment.notificationId))
+        return { state: 'delivering', reason: null }
+      if (db.prepare('SELECT 1 FROM subagent_outbox WHERE id=?').get(assignment.notificationId))
+        return { state: 'pending', reason: null }
+      return { state: 'unconfirmed', reason: 'receipt_missing' }
     }
     const launch = db
       .prepare(
@@ -490,6 +499,28 @@ export function createSessionSubagents(options: Options) {
       paused: paused(child),
       state,
       running,
+      activity: (() => {
+        const turn = openTurn(history)
+        if (!running || !turn) return { phase: 'idle', tools: [] }
+        const done = new Set(history.flatMap((event) => (event.type === 'tool.result' ? [event.callId] : [])))
+        const tools = history
+          .filter(
+            (event) => event.type === 'tool.call' && event.turnId === turn.turnId && !done.has(event.callId)
+          )
+          .map((event) => (event.type === 'tool.call' ? { name: event.name, callId: event.callId } : null))
+          .filter((tool) => tool !== null)
+        const waiting = questions.find((event) => event.type === 'question.requested' && event.blocking)
+        return {
+          phase: waiting
+            ? waiting.type === 'question.requested' && waiting.purpose === 'approval'
+              ? 'approval'
+              : 'question'
+            : history.some((event) => event.type === 'turn.started' && event.turnId === turn.turnId)
+              ? 'working'
+              : 'starting',
+          tools
+        }
+      })(),
       lastActivityAt: (
         db.prepare('SELECT MAX(ts) AS at FROM events WHERE session_id=?').get(child) as { at: number | null }
       ).at,
@@ -656,18 +687,28 @@ export function createSessionSubagents(options: Options) {
       Date.now()
     )
     const request = requestById(input.id)!
+    let assignment = ['spawn', 'send', 'interrupt'].includes(input.operation)
     try {
       if (input.operation === 'spawn') return await spawn(parent, input, request)
       const delegation = origin(request, 'instruction')
-      let assignment = input.operation === 'send' || input.operation === 'interrupt'
+      let mode: 'steered' | 'sent' | 'queued' | undefined
       if (input.operation === 'send')
         dispatch(input.id, sendTurn(db, childId, input.text!, [], [], input.id, undefined, delegation))
       else if (input.operation === 'interrupt') {
         db.prepare('UPDATE sessions SET delegation_paused=0 WHERE id=?').run(childId)
         dispatch(input.id, sendNow(db, childId, input.text!, [], [], input.id, undefined, delegation))
-      } else if (input.operation === 'steer')
-        await steerTurn(db, childId, input.text!, [], [], input.id, undefined, delegation)
-      else if (input.operation === 'stop') {
+      } else if (input.operation === 'steer') {
+        if (!input.text) throw new HTTPException(400, { message: 'Guidance text is required' })
+        try {
+          await steerTurn(db, childId, input.text, [], [], input.id, undefined, delegation)
+          mode = 'steered'
+        } catch (error) {
+          if (!isSteeringUnavailable(error)) throw error
+          assignment = true
+          mode = sessionActivity().bySession[childId] === undefined ? 'sent' : 'queued'
+          dispatch(input.id, sendTurn(db, childId, input.text, [], [], input.id, undefined, delegation))
+        }
+      } else if (input.operation === 'stop') {
         db.prepare('UPDATE sessions SET delegation_paused=1 WHERE id=?').run(childId)
         await cancelSessionTurn(db, childId)
       } else if (input.operation === 'resume') {
@@ -686,7 +727,7 @@ export function createSessionSubagents(options: Options) {
         assignment = !question.blocking && sessionActivity().bySession[childId] === undefined
         await answerSessionQuestion(db, childId, input.answer, undefined, delegation)
       }
-      const response = { id: input.id, receipt: 'stored', sessionId: childId }
+      const response = { id: input.id, receipt: 'stored', sessionId: childId, ...(mode ? { mode } : {}) }
       db.prepare(
         "UPDATE subagent_requests SET response=?,state=CASE WHEN ? THEN state ELSE 'returned' END WHERE id=?"
       ).run(JSON.stringify(response), assignment ? 1 : 0, input.id)
@@ -701,7 +742,12 @@ export function createSessionSubagents(options: Options) {
           JSON.stringify(response),
           input.id
         )
-        complete(requestById(input.id!)!, 'failed', response.error)
+        if (assignment) complete(requestById(input.id!)!, 'failed', response.error)
+        else
+          db.prepare("UPDATE subagent_requests SET state='failed',result=? WHERE id=?").run(
+            response.error,
+            input.id
+          )
       })()
       flush()
       throw error
@@ -790,7 +836,9 @@ export function createSessionSubagents(options: Options) {
     revoke,
     cancelPending(child: string): void {
       const waiting = db
-        .prepare("SELECT * FROM subagent_requests WHERE child_id=? AND state='queued'")
+        .prepare(
+          "SELECT * FROM subagent_requests WHERE child_id=? AND state='queued' AND (operation IN ('spawn','send','interrupt','answer') OR (operation='steer' AND json_extract(response,'$.mode') IN ('sent','queued')))"
+        )
         .all(child) as Request[]
       for (const request of waiting) complete(request, 'cancelled', 'Subagent closed before this request ran')
     },
@@ -825,8 +873,12 @@ export function createSessionSubagents(options: Options) {
         ? PARENT_INSTRUCTIONS
         : childSubagentInstructions(row.parent_session_id)
     },
-    resumeParent(id: string): void {
+    resumeParent(id: string, resetBudget = false): void {
       db.prepare('UPDATE sessions SET delegation_paused=0 WHERE id=? AND parent_session_id IS NULL').run(id)
+      if (resetBudget)
+        db.prepare(
+          'UPDATE sessions SET delegation_continuations=0 WHERE id=? AND parent_session_id IS NULL'
+        ).run(id)
     },
     suspendWorkspace(workspaceId: string): void {
       const rows = db
