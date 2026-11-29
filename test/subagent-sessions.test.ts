@@ -49,6 +49,8 @@ async function fixture(
   const steered = new Map<string, string[]>()
   const releaseSends: Array<() => void> = []
   const cancelled = new Set<string>()
+  const providers = new Map<string, RunningSession>()
+  let rejectSteering = options.steering === 'reject'
   for (const id of ['claude', 'codex'] as const)
     registerBackend({
       id,
@@ -71,7 +73,10 @@ async function fixture(
               await new Promise<void>((resolve) => releaseSends.push(resolve))
           },
           steer: async (text, _images, messageId) => {
-            if (options.steering === 'reject') throw new Error('The turn ended before guidance was delivered')
+            if (rejectSteering)
+              throw Object.assign(new Error('The turn ended before guidance was delivered'), {
+                code: 'LOOM_STEER_UNAVAILABLE'
+              })
             steered.get(sessionId)!.push(text)
             const prompt = service
               .sessionEvents(db, sessionId)
@@ -88,6 +93,7 @@ async function fixture(
           events: events.iterable
         }
         if (options.steering === 'unsupported') delete session.steer
+        providers.set(sessionId, session)
         return session
       }
     })
@@ -172,6 +178,10 @@ async function fixture(
     steered,
     streams,
     cancelled,
+    providers,
+    allowSteering: () => {
+      rejectSteering = false
+    },
     revoke: () => {
       admitted = false
     }
@@ -179,6 +189,246 @@ async function fixture(
 }
 
 describe('owned subagent sessions', () => {
+  it('keeps uncertain delivery visible for retry without blocking a new human message', async () => {
+    const h = await fixture()
+    const child = (await h.spawn()).body.session.id
+    h.providers.get(h.parent.id)!.steer = async () => {
+      throw new Error('Provider rejected guidance')
+    }
+    h.finish(child)
+    await vi.waitFor(() =>
+      expect(service.sessionQueue(h.parent.id)[0]).toMatchObject({
+        waitingFor: 'Needs retry',
+        deliveryError: 'Provider rejected guidance'
+      })
+    )
+    await service.sendTurn(h.db, h.parent.id, 'Continue with my new task')
+    h.finish(h.parent.id)
+    await vi.waitFor(() => expect(h.sent.get(h.parent.id)![1]).toBe('Continue with my new task'))
+    expect(service.sessionQueue(h.parent.id)[0]).toMatchObject({ waitingFor: 'Needs retry' })
+    expect(h.controller.status(h.parent.id, child).assignments[0]).toMatchObject({
+      delivery: { state: 'held', reason: 'provider_rejected' }
+    })
+  })
+
+  it('lets a queued human turn release the continuation limit ahead of held automation', async () => {
+    const h = await fixture({ steering: 'unsupported' })
+    const child = (await h.spawn()).body.session.id
+    h.finish(child)
+    await vi.waitFor(() => expect(service.sessionQueue(h.parent.id)).toHaveLength(1))
+    h.db.prepare('UPDATE sessions SET delegation_continuations=32 WHERE id=?').run(h.parent.id)
+    await service.sendTurn(h.db, h.parent.id, 'Human continuation')
+    h.finish(h.parent.id)
+    await vi.waitFor(() => expect(h.sent.get(h.parent.id)![1]).toBe('Human continuation'))
+    expect(service.sessionQueue(h.parent.id)).toHaveLength(1)
+  })
+
+  it('queues guidance safely when a child finishes between a status check and steering', async () => {
+    const h = await fixture({ steering: 'reject' })
+    const child = (await h.spawn()).body.session.id
+    const id = randomUUID()
+    expect(await h.request({ operation: 'steer', to: child, id, text: 'Next task' })).toMatchObject({
+      status: 200,
+      body: { mode: 'queued' }
+    })
+    h.finish(child)
+    await vi.waitFor(() => expect(h.sent.get(child)).toHaveLength(2))
+    h.finish(child, 'Next task complete')
+    await vi.waitFor(() =>
+      expect(h.controller.status(h.parent.id, child).assignments.find((a) => a.id === id)).toMatchObject({
+        state: 'returned',
+        result: 'Next task complete'
+      })
+    )
+  })
+
+  it('keeps provider-control failures separate from child task results', async () => {
+    const h = await fixture()
+    const child = (await h.spawn()).body.session.id
+    h.providers.get(child)!.steer = async () => {
+      throw new Error('Provider rejected guidance')
+    }
+    expect(
+      (await h.request({ operation: 'steer', to: child, id: randomUUID(), text: 'Guidance' })).status
+    ).toBe(400)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(h.steered.get(h.parent.id)).toHaveLength(0)
+    expect(h.controller.status(h.parent.id, child)).toMatchObject({ state: 'running', running: true })
+    h.finish(child)
+    await vi.waitFor(() =>
+      expect(h.controller.status(h.parent.id, child)).toMatchObject({ state: 'idle', running: false })
+    )
+  })
+
+  it('recovers a human delivery when the native turn ends during acknowledgement', async () => {
+    const h = await fixture({ steering: 'reject' })
+    const child = (await h.spawn()).body.session.id
+    h.finish(child)
+    await vi.waitFor(() => expect(service.sessionQueue(h.parent.id)).toHaveLength(1))
+    h.providers.get(h.parent.id)!.steer = async () => {
+      h.finish(h.parent.id)
+      await new Promise((resolve) => setImmediate(resolve))
+      throw Object.assign(new Error('The turn ended before guidance was delivered'), {
+        code: 'LOOM_STEER_UNAVAILABLE'
+      })
+    }
+    await service.steerQueued(h.db, h.parent.id, service.sessionQueue(h.parent.id)[0]!.id)
+    await vi.waitFor(() => expect(h.sent.get(h.parent.id)).toHaveLength(2))
+    expect(service.sessionQueue(h.parent.id)).toEqual([])
+  })
+
+  it('persists a native acknowledgement before removing its queued delivery from memory', async () => {
+    const h = await fixture({ steering: 'reject' })
+    const child = (await h.spawn()).body.session.id
+    h.finish(child)
+    await vi.waitFor(() => expect(service.sessionQueue(h.parent.id)).toHaveLength(1))
+    const input = service.sessionQueue(h.parent.id)[0]!
+    let release!: () => void
+    h.providers.get(h.parent.id)!.steer = async (text, _images, messageId) => {
+      const prompt = service.sessionEvents(h.db, h.parent.id).findLast((event) => event.type === 'user.text')!
+      h.streams.get(h.parent.id)!.push({ type: 'user.steer', turnId: prompt.turnId, text, messageId })
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+    }
+    const delivering = service.steerQueued(h.db, h.parent.id, input.id)
+    try {
+      await vi.waitFor(() =>
+        expect(h.db.prepare('SELECT 1 FROM queued_messages WHERE id=?').get(input.id)).toBeUndefined()
+      )
+      expect(h.controller.status(h.parent.id, child).assignments[0]).toMatchObject({
+        delivery: { state: 'delivered' }
+      })
+    } finally {
+      release?.()
+      await delivering
+    }
+  })
+
+  it('guides an idle child as a retry-safe follow-up instead of reporting a failed task', async () => {
+    const h = await fixture()
+    const child = (await h.spawn()).body.session.id
+    h.finish(child)
+    await vi.waitFor(() => expect(service.sessionActivity().bySession[child]).toBeUndefined())
+    const input = { operation: 'steer', to: child, id: randomUUID(), text: 'Review the follow-up' }
+    const response = await h.request(input)
+    expect(response).toMatchObject({ status: 200, body: { mode: 'sent' } })
+    expect(await h.request(input)).toEqual(response)
+    await vi.waitFor(() => expect(h.sent.get(child)).toHaveLength(2))
+    h.finish(child, 'Follow-up complete')
+    await vi.waitFor(() =>
+      expect(h.controller.status(h.parent.id, child).assignments.at(-1)).toMatchObject({
+        state: 'returned',
+        result: 'Follow-up complete'
+      })
+    )
+  })
+
+  it('closes an idle child without inventing a cancelled task notification', async () => {
+    const h = await fixture()
+    const child = (await h.spawn()).body.session.id
+    h.finish(child)
+    await vi.waitFor(() => expect(h.steered.get(h.parent.id)).toHaveLength(1))
+    const id = randomUUID()
+    expect((await h.request({ operation: 'close', to: child, id })).status).toBe(200)
+    await new Promise((resolve) => setImmediate(resolve))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(h.db.prepare('SELECT notification_id,result FROM subagent_requests WHERE id=?').get(id)).toEqual({
+      notification_id: null,
+      result: null
+    })
+    expect(h.steered.get(h.parent.id)).toHaveLength(1)
+  })
+
+  it('preserves provenance when a human delivers a queued child reply', async () => {
+    const h = await fixture({ steering: 'reject' })
+    const child = (await h.spawn()).body.session.id
+    h.finish(child)
+    await vi.waitFor(() => expect(service.sessionQueue(h.parent.id)).toHaveLength(1))
+    expect(service.sessionQueue(h.parent.id)[0]).toMatchObject({
+      source: 'subagent',
+      waitingFor: 'After current turn'
+    })
+    h.allowSteering()
+    await service.steerQueued(h.db, h.parent.id, service.sessionQueue(h.parent.id)[0]!.id)
+    await vi.waitFor(() =>
+      expect(h.controller.status(h.parent.id, child).assignments[0]).toMatchObject({
+        delivery: { state: 'delivered' }
+      })
+    )
+    expect(
+      service
+        .sessionEvents(h.db, h.parent.id)
+        .filter((event) => event.type === 'user.steer' && event.delegation?.childSessionId === child)
+    ).toHaveLength(1)
+  })
+
+  it('retries a queued child reply when the native parent announces its turn', async () => {
+    const h = await fixture()
+    const child = (await h.spawn()).body.session.id
+    const steer = h.providers.get(h.parent.id)!.steer!
+    delete h.providers.get(h.parent.id)!.steer
+    h.finish(child)
+    await vi.waitFor(() => expect(service.sessionQueue(h.parent.id)).toHaveLength(1))
+    h.providers.get(h.parent.id)!.steer = steer
+    h.streams.get(h.parent.id)!.push({ type: 'turn.started', turnId: 'parent-ready', at: Date.now() })
+    await vi.waitFor(() => expect(h.steered.get(h.parent.id)).toHaveLength(1))
+    expect(service.sessionQueue(h.parent.id)).toEqual([])
+  })
+
+  it('delivers a reply backlog when steering becomes available without requiring the parent to finish', async () => {
+    const h = await fixture({ steering: 'reject' })
+    const first = (await h.spawn()).body.session.id
+    const second = (await h.spawn()).body.session.id
+    h.finish(first, 'First reply')
+    await vi.waitFor(() => expect(service.sessionQueue(h.parent.id)).toHaveLength(1))
+    h.allowSteering()
+    h.finish(second, 'Second reply')
+    await vi.waitFor(() => expect(h.steered.get(h.parent.id)).toHaveLength(2))
+    expect(h.steered.get(h.parent.id)![0]).toContain('First reply')
+    expect(h.steered.get(h.parent.id)![1]).toContain('Second reply')
+    expect(service.sessionActivity().bySession[h.parent.id]).toBe('w')
+  })
+
+  it('lets a human resume an idle parent with its queued child reply', async () => {
+    const h = await fixture({ steering: 'reject' })
+    const snapshots: Array<ReturnType<typeof service.sessionQueue>> = []
+    service.setQueueSink((push) => {
+      if (push.sessionId === h.parent.id) snapshots.push(push.items)
+    })
+    const child = (await h.spawn()).body.session.id
+    h.finish(child)
+    await vi.waitFor(() => expect(service.sessionQueue(h.parent.id)).toHaveLength(1))
+    h.streams.get(h.parent.id)!.push({ type: 'turn.done', turnId: 'failed-parent', stopReason: 'error' })
+    await vi.waitFor(() => expect(service.sessionActivity().bySession[h.parent.id]).toBeUndefined())
+    const queued = service.sessionQueue(h.parent.id)[0]!
+    expect(queued).toMatchObject({ source: 'subagent', waitingFor: 'Parent paused', canDeliver: true })
+    expect(snapshots.at(-1)?.[0]).toMatchObject({ waitingFor: 'Parent paused' })
+    await service.steerQueued(h.db, h.parent.id, queued.id)
+    await vi.waitFor(() => expect(h.sent.get(h.parent.id)).toHaveLength(2))
+    expect(h.controller.status(h.parent.id, child).assignments[0]).toMatchObject({
+      delivery: { state: 'delivered' }
+    })
+  })
+
+  it('shows current tools instead of only a busy flag in parent status checks', async () => {
+    const h = await fixture()
+    const child = (await h.spawn()).body.session.id
+    h.streams.get(child)!.push({ type: 'turn.started', turnId: 'child-active', at: Date.now() })
+    h.streams.get(child)!.push({
+      type: 'tool.call',
+      turnId: 'child-active',
+      callId: 'read',
+      name: 'read_file',
+      args: { path: 'source.txt' }
+    })
+    await vi.waitFor(() =>
+      expect(h.controller.status(h.parent.id, child)).toMatchObject({
+        activity: { phase: 'working', tools: [{ name: 'read_file', callId: 'read' }] }
+      })
+    )
+  })
+
   it('reports live work independently of an empty child queue and exposes waiting questions', async () => {
     const h = await fixture()
     const child = (await h.spawn()).body.session.id
@@ -295,8 +545,9 @@ describe('owned subagent sessions', () => {
     expect(h.steered.get(h.parent.id)).toEqual([])
     h.finish(h.parent.id)
     await vi.waitFor(() => expect(h.sent.get(h.parent.id)![1]).toBe('Human follow-up'))
-    h.finish(h.parent.id)
-    await vi.waitFor(() => expect(h.sent.get(h.parent.id)![2]).toContain('Review complete'))
+    h.streams.get(h.parent.id)!.push({ type: 'turn.started', turnId: 'human-follow-up', at: Date.now() })
+    await vi.waitFor(() => expect(h.steered.get(h.parent.id)![0]).toContain('Review complete'))
+    expect(service.sessionQueue(h.parent.id)).toEqual([])
   })
 
   it('waits for a child result within the existing parent turn and supports bounded status checks', async () => {

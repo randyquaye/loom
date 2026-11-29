@@ -28,6 +28,7 @@ import { envNames } from '../env/vars'
 import { AttachmentError, formatAttachment, readPromptAttachment, resolveAttachment } from './attachments'
 import { getBackend } from '../agents/registry'
 import type { RunningSession } from '../agents/types'
+import { isSteeringUnavailable, SteeringUnavailableError } from '../agents/steering'
 import {
   attachmentFileName,
   MANAGED_AGENTS_MARKER,
@@ -171,6 +172,7 @@ function setActivity(sessionId: string, workspaceId?: string): void {
   else bySession[sessionId] = workspaceId
   activity = { revision: activity.revision + 1, bySession }
   activitySink?.(activity)
+  if (queues.has(sessionId)) queueSink?.({ sessionId, items: sessionQueue(sessionId) })
 }
 export interface PreparedTurn {
   text: string
@@ -182,6 +184,7 @@ export interface PreparedTurn {
   actorId?: string
   peer?: SessionMessageOrigin
   delegation?: DelegationOrigin
+  deliveryError?: string
 }
 
 export class SessionLimitError extends Error {}
@@ -338,8 +341,10 @@ function recordEvent(db: Database.Database, sessionId: string, event: AgentEvent
   let stamped = event
   if (event.type === 'user.steer' && event.messageId !== undefined) {
     const waiting = db
-      .prepare('SELECT payload FROM pending_deliveries WHERE id=? AND session_id=?')
-      .get(event.messageId, sessionId) as { payload: string } | undefined
+      .prepare(
+        'SELECT payload FROM pending_deliveries WHERE id=? AND session_id=? UNION ALL SELECT payload FROM queued_messages WHERE id=? AND session_id=? LIMIT 1'
+      )
+      .get(event.messageId, sessionId, event.messageId, sessionId) as { payload: string } | undefined
     const input = waiting === undefined ? undefined : (JSON.parse(waiting.payload) as PreparedTurn)
     if (input?.delegation !== undefined)
       stamped = { ...event, text: input.displayText ?? event.text, delegation: input.delegation }
@@ -379,10 +384,24 @@ function appendEvent(db: Database.Database, sessionId: string, event: AgentEvent
   const push = db.transaction(() => {
     const recorded = recordEvent(db, sessionId, event)
     finishDelivery(db, messageId ?? (event.type === 'user.steer' ? event.messageId : undefined))
+    if (recorded.event.type === 'user.steer' && recorded.event.messageId && recorded.event.delegation)
+      db.prepare('DELETE FROM queued_messages WHERE id=? AND session_id=?').run(
+        recorded.event.messageId,
+        sessionId
+      )
     return recorded
   })()
+  if (push.event.type === 'user.steer' && push.event.messageId && push.event.delegation) {
+    const receiptId = push.event.messageId
+    const remaining = queues.get(sessionId)?.filter((item) => item.id !== receiptId)
+    if (remaining?.length) queues.set(sessionId, remaining)
+    else queues.delete(sessionId)
+    queueSink?.({ sessionId, items: sessionQueue(sessionId) })
+  }
   sink?.(push)
   sessionSubagents?.flush()
+  if (event.type === 'turn.started' || event.type === 'question.resolved')
+    void deliverSubagentQueue(db, sessionId)
 }
 
 export function appendDelegationEvent(db: Database.Database, sessionId: string, event: AgentEvent): void {
@@ -753,8 +772,37 @@ function prepareInput(
 export function sessionQueue(sessionId: string): QueuedMessage[] {
   return (queues.get(sessionId) ?? []).map((input) => ({
     id: input.id,
-    text: input.displayText ?? input.text
+    text: input.displayText ?? input.text,
+    ...(isSubagentNotification(input)
+      ? {
+          source: 'subagent' as const,
+          waitingFor: sessionSubagents?.paused(sessionId)
+            ? 'Parent paused'
+            : !sessionSubagents?.canContinue(sessionId)
+              ? 'Continuation limit'
+              : input.deliveryError
+                ? 'Needs retry'
+                : promotions.has(sessionId)
+                  ? 'Awaiting provider'
+                  : !busyTurns.has(sessionId)
+                    ? 'Waiting for you'
+                    : live.get(sessionId) === undefined
+                      ? 'Provider starting'
+                      : 'After current turn',
+          canDeliver:
+            !promotions.has(sessionId) &&
+            (!busyTurns.has(sessionId) ||
+              (live.get(sessionId)?.steer !== undefined &&
+                !sessionSubagents?.paused(sessionId) &&
+                !!sessionSubagents?.canContinue(sessionId))),
+          ...(input.deliveryError ? { deliveryError: input.deliveryError } : {})
+        }
+      : {})
   }))
+}
+
+function isSubagentNotification(input: PreparedTurn): boolean {
+  return input.delegation !== undefined && input.delegation.kind !== 'instruction'
 }
 
 export function dequeue(sessionId: string, index: number): QueuedMessage[] {
@@ -777,14 +825,14 @@ function drainQueue(db: Database.Database, sessionId: string): void {
   }
   const queue = queues.get(sessionId)
   if (queue === undefined) return
-  const first = queue[0]
+  let position = 0
+  let first = queue[position]
   if (first === undefined) return
-  if (
-    first.delegation !== undefined &&
-    first.delegation.kind !== 'instruction' &&
-    !sessionSubagents?.canContinue(sessionId)
-  )
-    return
+  if (first.deliveryError || (isSubagentNotification(first) && !sessionSubagents?.canContinue(sessionId))) {
+    position = queue.findIndex((input) => input.peer === undefined && input.delegation === undefined)
+    if (position < 0) return
+    first = queue[position]!
+  }
   try {
     assertSessionTurnAllowed(db, sessionId, first.actorId)
     assertPeerDelivery(sessionId, first)
@@ -796,7 +844,7 @@ function drainQueue(db: Database.Database, sessionId: string): void {
   const next = queueStore === null ? first : { ...first, messageId: first.messageId ?? first.id }
   // Save the handoff before removing its queue row; a crash between commits keeps the input.
   beginDelivery(db, sessionId, next, 'send')
-  const remaining = queue.slice(1)
+  const remaining = queue.filter((_, index) => index !== position)
   if (remaining.length === 0) queues.delete(sessionId)
   else queues.set(sessionId, remaining)
   try {
@@ -819,28 +867,72 @@ export async function steerQueued(
   actorId?: string
 ): Promise<QueuedMessage[]> {
   assertHumanSession(db, sessionId)
+  return promoteQueued(db, sessionId, messageId, actorId, true)
+}
+
+async function promoteQueued(
+  db: Database.Database,
+  sessionId: string,
+  messageId: string,
+  actorId?: string,
+  human = false
+): Promise<QueuedMessage[]> {
   const queue = queues.get(sessionId) ?? []
   const input = queue.find((item) => item.id === messageId)
+  if (input === undefined) throw new Error('This message was already delivered or removed')
   if (input?.peer !== undefined) throw new Error('Peer messages are delivered between turns')
-  const session = live.get(sessionId)
-  if (input === undefined || !busyTurns.has(sessionId) || session?.steer === undefined)
-    throw new Error('The message or running turn is no longer available for steering')
   assertSessionTurnAllowed(db, sessionId, input.actorId)
   if (actorId !== undefined) assertSessionTurnAllowed(db, sessionId, actorId)
   if (promotions.has(sessionId)) throw new Error('A queued message is being delivered')
+  const notification = isSubagentNotification(input)
+  if (human && notification && !busyTurns.has(sessionId)) {
+    sessionSubagents?.resumeParent(sessionId, true)
+    assertDelegationDelivery(sessionId, input)
+    delete input.deliveryError
+    beginDelivery(db, sessionId, input, 'send')
+    queue.splice(queue.indexOf(input), 1)
+    if (!queue.length) queues.delete(sessionId)
+    pushQueue(sessionId)
+    sendDetached(db, sessionId, input, 'subagent.resume')
+    return sessionQueue(sessionId)
+  }
+  const session = live.get(sessionId)
+  if (!busyTurns.has(sessionId) || session?.steer === undefined)
+    throw new SteeringUnavailableError('The agent is idle or starting; the message remains queued')
+  assertDelegationDelivery(sessionId, input)
+  if (notification && !sessionSubagents?.canContinue(sessionId))
+    throw new Error('Continue the parent conversation before delivering more replies')
+  if (human) delete input.deliveryError
+  if (notification) beginDelivery(db, sessionId, input, 'steer')
   const promotion = { drain: false }
+  let releaseQueue = false
   promotions.set(sessionId, promotion)
+  queueSink?.({ sessionId, items: sessionQueue(sessionId) })
   try {
-    if (input.images.length === 0) await session.steer(input.text)
+    if (notification) await session.steer(input.text, input.images, input.id)
+    else if (input.images.length === 0) await session.steer(input.text)
     else await session.steer(input.text, input.images)
+    releaseQueue = true
     if (queues.get(sessionId) !== queue) return sessionQueue(sessionId)
     queue.splice(queue.indexOf(input), 1)
     if (queue.length === 0) queues.delete(sessionId)
     pushQueue(sessionId)
+  } catch (error) {
+    if (notification && !queues.get(sessionId)?.some((item) => item.id === input.id)) {
+      releaseQueue = true
+      return sessionQueue(sessionId)
+    }
+    if (!notification) throw error
+    releaseQueue = isSteeringUnavailable(error)
+    if (!isSteeringUnavailable(error))
+      input.deliveryError =
+        error instanceof Error ? error.message.slice(0, 512) : 'Provider did not confirm delivery'
+    pushQueue(sessionId, db, input.id)
   } finally {
     if (promotions.get(sessionId) === promotion) promotions.delete(sessionId)
+    queueSink?.({ sessionId, items: sessionQueue(sessionId) })
+    if (releaseQueue && promotion.drain && !busyTurns.has(sessionId)) drainQueue(db, sessionId)
   }
-  if (promotion.drain && !busyTurns.has(sessionId)) drainQueue(db, sessionId)
   return sessionQueue(sessionId)
 }
 
@@ -863,27 +955,30 @@ export async function receiveSubagentMessage(
   if (input.delegation === undefined || input.delegation.kind === 'instruction')
     throw new Error('Expected an owned child notification')
   assertDelegationDelivery(sessionId, input)
-  if (
+  const waiting = !!queues.get(sessionId)?.length
+  enqueueTurn(db, sessionId, input)
+  if (busyTurns.has(sessionId)) void deliverSubagentQueue(db, sessionId)
+  else if (!waiting) drainQueue(db, sessionId)
+}
+
+async function deliverSubagentQueue(db: Database.Database, sessionId: string): Promise<void> {
+  while (
+    databaseIsLive(db) &&
     busyTurns.has(sessionId) &&
-    live.get(sessionId)?.steer !== undefined &&
-    !queues.get(sessionId)?.length &&
+    live.get(sessionId)?.steer &&
     !promotions.has(sessionId) &&
+    !sessionSubagents?.paused(sessionId) &&
     sessionSubagents?.canContinue(sessionId)
   ) {
-    const promotion = { drain: false }
-    promotions.set(sessionId, promotion)
+    const first = queues.get(sessionId)?.[0]
+    if (!first || !isSubagentNotification(first) || first.deliveryError) return
     try {
-      await steerTurn(db, sessionId, input.text, [], [], input.messageId, undefined, input.delegation)
+      await promoteQueued(db, sessionId, first.id)
     } catch {
-      // A turn can end before guidance is accepted. Keep the same durable message ID.
-      enqueueTurn(db, sessionId, input)
-    } finally {
-      if (promotions.get(sessionId) === promotion) promotions.delete(sessionId)
-      if (promotion.drain && !busyTurns.has(sessionId)) drainQueue(db, sessionId)
+      return
     }
-    return
+    if (queues.get(sessionId)?.[0]?.id === first.id) return
   }
-  receiveSessionMessage(db, sessionId, input)
 }
 
 export function sendTurn(
@@ -1327,7 +1422,7 @@ export async function steerTurn(
   if (delegation === undefined) assertHumanSession(db, sessionId)
   const session = live.get(sessionId)
   if (!busyTurns.has(sessionId) || session?.steer === undefined)
-    throw new Error('There is no steerable turn running')
+    throw new SteeringUnavailableError('There is no steerable turn running')
   const target = busyTurns.get(sessionId)
   const work = prepareInput(db, sessionId, text, attachments, deniedRoots)
   const prepared = work instanceof Promise ? await work : work
@@ -1338,7 +1433,7 @@ export async function steerTurn(
     ...(actorId === undefined ? {} : { actorId })
   }
   if (busyTurns.get(sessionId) !== target || live.get(sessionId) !== session)
-    throw new Error('The turn ended before guidance was delivered')
+    throw new SteeringUnavailableError('The turn ended before guidance was delivered')
   assertSessionTurnAllowed(db, sessionId, actorId)
   assertDelegationDelivery(sessionId, input)
   beginDelivery(db, sessionId, input, 'steer')

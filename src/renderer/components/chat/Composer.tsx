@@ -538,16 +538,26 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
               <span className="composer-queue-text" title={message.text}>
                 {message.text.replace(/\s+/g, ' ')}
               </span>
-              <span className="composer-queue-tag">queued</span>
-              {busy && canSteer && (
+              <span className="composer-queue-tag" title={message.deliveryError}>
+                {message.waitingFor ?? 'queued'}
+              </span>
+              {(message.source === 'subagent' || (busy && canSteer)) && (
                 <button
                   type="button"
                   className="btn btn-ghost composer-queue-steer"
-                  aria-label={`Steer queued message ${index + 1} now`}
-                  disabled={disabled || removing}
+                  aria-label={
+                    message.source === 'subagent'
+                      ? `Deliver subagent reply ${index + 1}`
+                      : `Steer queued message ${index + 1} now`
+                  }
+                  disabled={disabled || removing || message.canDeliver === false}
                   onClick={() => void updateQueued(index, true)}
                 >
-                  Steer now
+                  {message.source === 'subagent'
+                    ? busy
+                      ? 'Deliver reply'
+                      : 'Resume with reply'
+                    : 'Steer now'}
                 </button>
               )}
               <button
