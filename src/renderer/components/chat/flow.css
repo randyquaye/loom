@@ -546,7 +546,7 @@ body:not([data-modality='keyboard']) .tab-history:focus-visible,
 /* ---------- composer ---------- */
 
 /* Same solid surface as .chat-list so transcript and prompt box read as one flat panel. */
-.main > .composer {
+.main .composer {
   background: var(--panel-solid);
 }
 

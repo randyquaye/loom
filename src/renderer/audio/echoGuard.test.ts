@@ -1,0 +1,47 @@
+import { expect, it } from 'vitest'
+import { EchoGuard } from './echoGuard'
+
+it('rejects recently spoken output, bounded to thirty seconds', () => {
+  const guard = new EchoGuard()
+  guard.record('I am reading the project files.', 0)
+  expect(guard.isEcho('reading the project files', 29000)).toBe(true)
+  expect(guard.isEcho('Please change the search behavior', 29000)).toBe(false)
+  expect(guard.isEcho('reading the project files', 30001)).toBe(false)
+})
+it('disarms after two output-adjacent accepted submissions until explicitly enabled', () => {
+  const guard = new EchoGuard()
+  guard.enable(true)
+  guard.record('Working', 0)
+  expect(guard.accept('Please check permissions', 500, true)).toEqual({ accepted: true, disabled: false })
+  expect(guard.accept('Also inspect settings', 2000, true)).toEqual({ accepted: true, disabled: true })
+  expect(guard.enabled).toBe(false)
+  guard.enable(true)
+  expect(guard.accept('One more change', 3000, true)).toEqual({ accepted: true, disabled: false })
+})
+it('dropped echoes never consume the accepted-submission budget', () => {
+  const guard = new EchoGuard()
+  guard.enable(true)
+  guard.record('Your request is running.', 0)
+  expect(guard.accept('Your request is running', 100)).toEqual({ accepted: false, disabled: false })
+  expect(guard.accept('Change the search', 200, true)).toEqual({ accepted: true, disabled: false })
+})
+it('matches complete words and preserves ordinary replies outside interruption mode', () => {
+  const guard = new EchoGuard()
+  guard.record('Yesterday I checked files', 0)
+  guard.enable(true)
+  expect(guard.isEcho('yes', 10)).toBe(false)
+  guard.record('Yes', 20)
+  guard.enable(false)
+  expect(guard.accept('Yes', 30).accepted).toBe(true)
+})
+it('preserves short replies and resets adjacency on ordinary non-overlapping input', () => {
+  const guard = new EchoGuard()
+  guard.enable(true)
+  guard.record('Yes no and maybe later', 0)
+  expect(guard.isEcho('yes', 1)).toBe(false)
+  expect(guard.isEcho('no', 1)).toBe(false)
+  expect(guard.accept('yes', 2, true).disabled).toBe(false)
+  expect(guard.accept('ordinary reply', 3, false).disabled).toBe(false)
+  expect(guard.accept('no', 4, true).disabled).toBe(false)
+  expect(guard.accept('another reply', 5, true).disabled).toBe(true)
+})

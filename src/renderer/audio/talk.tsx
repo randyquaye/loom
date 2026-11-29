@@ -22,10 +22,21 @@ export function useTalk(sessionId: string, onUtterance: (utterance: string, hand
   const mic = useRef<Mic | null>(null)
   const listener = useRef<HandsFreeListener | null>(null)
   const [handsFree, setHandsFreeState] = useState(false)
+  const [interruptible, setInterruptibleState] = useState(false)
+  const interruptibleRef = useRef(false)
+  const captureGeneration = useRef(0)
+  const setupPending = useRef(false)
+  const setInterruptible = useCallback((enabled: boolean) => {
+    interruptibleRef.current = enabled
+    setInterruptibleState(enabled)
+    listener.current?.setInterruptible(enabled)
+  }, [])
   const utteranceRef = useRef(onUtterance)
   utteranceRef.current = onUtterance
 
   const teardown = useCallback(() => {
+    captureGeneration.current += 1
+    setupPending.current = false
     mic.current?.stop()
     mic.current = null
     client.current?.cancel()
@@ -40,6 +51,8 @@ export function useTalk(sessionId: string, onUtterance: (utterance: string, hand
       listener.current?.stop()
       listener.current = null
       setHandsFreeState(false)
+      interruptibleRef.current = false
+      setInterruptibleState(false)
     },
     [sessionId]
   )
@@ -56,6 +69,7 @@ export function useTalk(sessionId: string, onUtterance: (utterance: string, hand
       setPhase('idle')
       const next = new HandsFreeListener({
         onState: setStt,
+        onInterruptibleChange: setInterruptible,
         onUtterance: (text) => utteranceRef.current(text, true),
         onStop: (reason) => {
           listener.current = null
@@ -64,22 +78,27 @@ export function useTalk(sessionId: string, onUtterance: (utterance: string, hand
         }
       })
       listener.current = next
+      next.setInterruptible(interruptibleRef.current)
       void next.start()
     },
-    [push, teardown]
+    [push, teardown, setInterruptible]
   )
 
   const press = useCallback(async () => {
     // Hands-free is already listening; a press only cuts Loom off mid-sentence.
     if (listener.current !== null) return stopSpeech()
-    if (client.current !== null) return
+    if (client.current !== null || setupPending.current) return
+    setupPending.current = true
     // Talk during speech: stop playback and invalidate pending speech before listening.
     stopSpeech()
     setStt(STT_INITIAL)
+    const generation = ++captureGeneration.current
     const token = await window.loom.elevenlabs.sttToken().catch((err: unknown) => {
-      push(`Speech setup failed: ${String(err)}`, 'err')
+      if (generation === captureGeneration.current) push(`Speech setup failed: ${String(err)}`, 'err')
       return null
     })
+    if (generation !== captureGeneration.current) return
+    setupPending.current = false
     if (token === null) return
     if (token.kind === 'needs-key') {
       push('ElevenLabs API key required — add it in Settings → Integrations', 'err')
@@ -89,13 +108,20 @@ export function useTalk(sessionId: string, onUtterance: (utterance: string, hand
       push(`Speech setup failed: ${token.message}`, 'err')
       return
     }
-    const sttClient = new SttClient(setStt)
+    const sttClient = new SttClient((state) => {
+      if (generation === captureGeneration.current) setStt(state)
+    })
     client.current = sttClient
     sttClient.start(token.token)
     setPhase('capturing')
     try {
-      mic.current = await startMic((chunk) => sttClient.sendChunk(chunk))
+      const captured = await startMic((chunk) => {
+        if (generation === captureGeneration.current) sttClient.sendChunk(chunk)
+      })
+      if (generation !== captureGeneration.current) captured.stop()
+      else mic.current = captured
     } catch (err) {
+      if (generation !== captureGeneration.current) return
       push(`Microphone unavailable: ${String(err)}`, 'err')
       teardown()
       setPhase('idle')
@@ -103,12 +129,19 @@ export function useTalk(sessionId: string, onUtterance: (utterance: string, hand
   }, [push, teardown])
 
   const release = useCallback(async () => {
+    const generation = ++captureGeneration.current
+    setupPending.current = false
     const sttClient = client.current
-    if (sttClient === null) return
+    if (sttClient === null) {
+      setPhase('idle')
+      setStt(STT_INITIAL)
+      return
+    }
     setPhase('finalizing')
     mic.current?.stop()
     mic.current = null
     const utterance = await sttClient.release()
+    if (generation !== captureGeneration.current) return
     client.current = null
     setPhase('idle')
     setStt(STT_INITIAL)
@@ -122,6 +155,11 @@ export function useTalk(sessionId: string, onUtterance: (utterance: string, hand
     setStt(STT_INITIAL)
   }, [teardown])
 
+  useEffect(() => {
+    window.addEventListener('blur', cancel)
+    return () => window.removeEventListener('blur', cancel)
+  }, [cancel])
+
   /** Polled per animation frame by the voice stage; 0 while the mic is closed. */
   const micLevel = useCallback(() => listener.current?.level() ?? mic.current?.level() ?? 0, [])
 
@@ -134,6 +172,8 @@ export function useTalk(sessionId: string, onUtterance: (utterance: string, hand
     cancel,
     micLevel,
     handsFree,
-    setHandsFree
+    setHandsFree,
+    interruptible,
+    setInterruptible
   }
 }

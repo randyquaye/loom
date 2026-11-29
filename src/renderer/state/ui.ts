@@ -112,7 +112,7 @@ interface UiState {
   /** Spoken replies for foreground prose; opt-in and default off, per the blazing-fast bar. */
   voiceEnabled: boolean
   setVoiceEnabled(enabled: boolean): void
-  /** Audio-first session view. Entering forces spoken replies on; leaving restores the prior choice. */
+  /** Voice controls for the current chat. Entering enables replies; leaving restores the prior choice. */
   voiceMode: boolean
   setVoiceMode(on: boolean): void
 }

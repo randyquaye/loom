@@ -8,6 +8,11 @@ export const ECHO_TAIL_MS = 300
  */
 export class MicGate {
   private speaking = false
+  private interruptible = false
+
+  setInterruptible(enabled: boolean): void {
+    this.interruptible = enabled
+  }
   private quietSince = -Infinity
 
   setSpeaking(speaking: boolean, now: number): void {
@@ -16,6 +21,8 @@ export class MicGate {
   }
 
   pass(chunk: Int16Array, now: number): Int16Array {
-    return this.speaking || now - this.quietSince < ECHO_TAIL_MS ? new Int16Array(chunk.length) : chunk
+    return !this.interruptible && (this.speaking || now - this.quietSince < ECHO_TAIL_MS)
+      ? new Int16Array(chunk.length)
+      : chunk
   }
 }
