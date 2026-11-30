@@ -72,8 +72,19 @@ describe('ipc coverage', () => {
     try {
       await import('../src/preload/index')
       const api = vi.mocked(contextBridge.exposeInMainWorld).mock.calls.at(-1)![1] as LoomApi
-      await api.sessions.steer('session', 'guidance', [])
-      expect(steer).toHaveBeenCalledWith(expect.anything(), 'session', 'guidance', [], [tmpdir()])
+      const presentation = { voiceMode: true, spokenReplies: true, inputOrigin: 'speech' as const }
+      await api.sessions.steer('session', 'guidance', [], presentation)
+      expect(steer).toHaveBeenCalledWith(
+        expect.anything(),
+        'session',
+        'guidance',
+        [],
+        [tmpdir()],
+        undefined,
+        undefined,
+        undefined,
+        presentation
+      )
       await expect(api.sessions.steer('session', '', [])).rejects.toThrow()
       expect(steer).toHaveBeenCalledTimes(1)
     } finally {

@@ -11,6 +11,9 @@ Spec: `../Documents/Work/loom-design-2026-11-04.md` (dated design doc of record)
 Cloud organizations can configure [LoomBots](docs/bots.md), grant human access, and
 invoke them in bot-owned workspaces. Robot is the included starting configuration.
 
+Agents use the bundled `loom` CLI for worktrees, peer messaging, and owned-child
+tasks. See [agent tools](docs/agent-tools.md) for discovery, examples, and voice context.
+
 ## Providers
 
 | Backend | Execution path                                           | Auth                                   |

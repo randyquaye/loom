@@ -1,10 +1,10 @@
 import { z } from 'zod'
 import {
   ipcSchemas,
-  type IpcContract,
   type ProjectRow,
   type SessionCreateInput,
   type SessionForkInput,
+  type SessionPromptInput,
   type SessionRow
 } from './ipc-contract'
 import {
@@ -59,7 +59,6 @@ export interface UserInstructions {
 
 /** A message's identity across retries: the runner runs each one at most once. */
 type Identified<T> = T & { messageId: string }
-type PromptInput = IpcContract['sessions:send']['in']
 
 /**
  * Calls only a runner serves, and the calls it serves with more input than the window sends.
@@ -78,9 +77,9 @@ export interface RunnerContract {
 
   'sessions:create': { in: SessionCreateInput & { instructions: UserInstructions }; out: SessionRow }
   'sessions:fork': { in: SessionForkInput & { instructions: UserInstructions }; out: SessionRow }
-  'sessions:send': { in: Identified<PromptInput>; out: void }
-  'sessions:steer': { in: Identified<PromptInput>; out: void }
-  'sessions:sendNow': { in: Identified<PromptInput>; out: void }
+  'sessions:send': { in: Identified<SessionPromptInput>; out: void }
+  'sessions:steer': { in: Identified<SessionPromptInput>; out: void }
+  'sessions:sendNow': { in: Identified<SessionPromptInput>; out: void }
 }
 
 const id = z.string().min(1).max(64)

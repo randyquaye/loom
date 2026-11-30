@@ -265,7 +265,7 @@ describe('session service', () => {
       const steer = vi.fn<NonNullable<RunningSession['steer']>>().mockResolvedValue(undefined)
       h.sessions[0]!.steer = steer
       await steerTurn(db, session.id, 'guidance')
-      expect(steer).toHaveBeenCalledExactlyOnceWith('guidance')
+      expect(steer).toHaveBeenCalledExactlyOnceWith('guidance', [], expect.any(String))
       expect(h.sent).toEqual(['first'])
       expect(h.cancelled.value).toBe(false)
       expect(sessionQueue(session.id)).toEqual(['queued'])
@@ -464,7 +464,12 @@ describe('session service', () => {
 
     expect(sent).toEqual(['question'])
     const replayed = sessionEvents(db, session.id)
-    expect(replayed[0]).toEqual({ type: 'user.text', turnId: expect.any(String), text: 'question' })
+    expect(replayed[0]).toEqual({
+      type: 'user.text',
+      turnId: expect.any(String),
+      text: 'question',
+      presentation: null
+    })
     expect(replayed.map((e) => e.type)).toEqual(['user.text', 'turn.started', 'text.delta', 'turn.done'])
     expect(pushes.map((p) => p.event.type)).toContain('text.delta')
   })
@@ -890,9 +895,11 @@ describe('attachments in turns', () => {
         )
         await expect(steerQueued(db, session.id, selected.id)).rejects.toThrow()
         expect(sessionQueue(session.id)).toEqual([selected.text, 'later'])
-        expect(steer).toHaveBeenCalledExactlyOnceWith(selected.text, [
-          { label: 'pixel.png', mimeType: 'image/png', data }
-        ])
+        expect(steer).toHaveBeenCalledExactlyOnceWith(
+          selected.text,
+          [{ label: 'pixel.png', mimeType: 'image/png', data }],
+          selected.id
+        )
         stream.push({ type: 'turn.done', turnId: 'first', stopReason: 'end' })
         await vi.waitFor(() => expect(sessionActivity().bySession[session.id]).toBeUndefined())
         expect(h.sent).toEqual(['first'])

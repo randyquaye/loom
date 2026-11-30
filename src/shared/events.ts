@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { delegatedQuestion, delegationOrigin } from './delegation'
+import { presentationContext } from './presentation'
 
 export const toolName = z.enum(['read_file', 'write_file', 'edit_file', 'bash', 'glob', 'grep'])
 export type ToolName = z.infer<typeof toolName>
@@ -58,6 +59,7 @@ export const agentEvent = z.discriminatedUnion('type', [
     type: z.literal('user.text'),
     turnId: z.string(),
     text: z.string(),
+    presentation: presentationContext.nullable().optional(),
     actorId: z.string().optional(),
     peer: sessionMessageOrigin.optional(),
     delegation: delegationOrigin.optional()
@@ -67,6 +69,7 @@ export const agentEvent = z.discriminatedUnion('type', [
     turnId: z.string(),
     text: z.string(),
     messageId: z.string().optional(),
+    presentation: presentationContext.nullable().optional(),
     delegation: delegationOrigin.optional()
   }),
   z.object({ type: z.literal('turn.started'), turnId: z.string(), at: z.number() }),

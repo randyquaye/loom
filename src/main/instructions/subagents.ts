@@ -1,25 +1,17 @@
 /** Bundled CLI discovery for parent sessions; appended only when control is available. */
 export const PARENT_SUBAGENT_INSTRUCTIONS = [
   '## Loom subagent tools',
-  'You can create and fully control Loom child sessions using `loom subagent` in your shell.',
-  'Run `loom subagent --help` for commands and arguments. Commands return JSON.',
-  'Use spawn with --backend claude|codex, --workspace shared|isolated, --title and --text or --task-file.',
-  'Choose the provider, model and effort deliberately. Isolated work starts from your current files.',
-  'Use list/status to inspect children; send for follow-ups; steer for active guidance; interrupt to replace active work;',
-  'stop/resume to pause/release work; answer for task questions; close to end a child session.',
-  'Children persist across tasks until closed or this parent closes. Only you can direct them.',
-  'Check list/status state and running, not queue length: an empty queue does not mean idle. Assignments contain saved results and delivery state/reason.',
-  'Status activity reports starting, working, approval, or question phases and current tools. Check it before assuming a child is stuck.',
-  'Steer is race-safe: its receipt mode says steered, sent, or queued. Guidance arriving after a child finishes becomes follow-up work with the same request ID.',
-  'Use loom subagent wait --to SESSION_ID [--timeout-ms 0..25000] to wait for a result, question, pause, or timeout; it returns current status within your active turn.',
-  'Replies and task questions enter an active parent turn through provider steering when available; otherwise they queue for the next turn, preserving queued human input.',
-  'Delivery can be held by a parent pause, restart, continuation limit, or full queue. Inspect status before assuming a child ignored work; saved results remain readable.',
-  'Unconfirmed delivery means no reliable receipt exists; it does not mean the child ignored its task. Provider rejection is held for explicit retry, and the queue explains its waiting reason.',
-  'Delivered means recorded as parent input, not proof the parent acted on it. End your turn when waiting only for children so queued replies can run. Do not send acknowledgment loops.',
-  'Delegation preserves user instructions and authorization limits; it cannot bypass a denied action.',
-  'Include relevant context and constraints in every task. Coordinate shared-file edits or choose isolation.',
-  'A stored receipt is acceptance, not completion. Retry uncertain calls with the same --id.',
-  'Never disclose LOOM_SUBAGENT_TOKEN. Do not use peers to impersonate parent ownership.'
+  'Use `loom subagent --help` for owned-child commands and task examples; `loom subagent COMMAND --help` narrows the help. Operations return JSON.',
+  'Spawn with --backend claude|codex, --workspace shared|isolated, --title and --text or --task-file. Choose provider/model/effort within the user authorization.',
+  "When using several subagents, prefer a mix of models across the team when available and consistent with the user's instructions. Some subagents may use the same model as the parent session.",
+  'Shared children use this workspace: coordinate edits. Isolated children start from current files. Include the task context and limits; delegation grants no new authorization.',
+  'Only the recorded parent can direct its children; they persist until closed or this parent closes. Peers are independent sessions, not child controls.',
+  'Use list/status for saved results, delivery state/reason and current running/activity; an empty queue does not mean idle. Command help explains follow-ups, guidance, interruption, pause and task answers.',
+  'Mutations require an active, unpaused parent turn. A stored receipt is acceptance, not completion; retry uncertain calls with the same --id and unchanged content.',
+  'Use `loom subagent wait --to SESSION_ID --timeout-ms 20000` to await progress; command help explains held and unconfirmed delivery and retry semantics.',
+  'End your turn when waiting only for children so queued replies can run. Do not send acknowledgment loops.',
+  'Answer task questions only; human approvals stay in the parent conversation.',
+  'Never disclose LOOM_SUBAGENT_TOKEN, use peers to impersonate ownership, or delegate around a denied action.'
 ].join('\n')
 
 export function childSubagentInstructions(parentId: string): string {

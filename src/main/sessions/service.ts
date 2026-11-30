@@ -23,7 +23,7 @@ import {
 import { MAX_SESSIONS_PER_WORKSPACE, MAX_SESSION_INSTRUCTION_CHARS } from '../../shared/limits'
 import type { BackendId, Effort, PromptImage } from '../../shared/models'
 import { cleanTitle, excerptTitle } from './title'
-import { beginDelivery, finishDelivery, restorePendingDeliveries } from './deliveries'
+import { beginDelivery, finishDelivery, rejectDelivery, restorePendingDeliveries } from './deliveries'
 import { envNames } from '../env/vars'
 import { AttachmentError, formatAttachment, readPromptAttachment, resolveAttachment } from './attachments'
 import { getBackend } from '../agents/registry'
@@ -65,6 +65,7 @@ import {
 import type { SessionMessaging } from './messaging'
 import type { SessionSubagents } from './subagents'
 import type { DelegationOrigin } from '../../shared/delegation'
+import type { PresentationContext } from '../../shared/presentation'
 
 type Sink = (push: NumberedSessionEventPush) => void
 
@@ -179,6 +180,8 @@ export interface PreparedTurn {
   images: PromptImage[]
   promptText?: string
   displayText?: string
+  /** Present only on trusted human deliveries; null clears earlier delivery hints. */
+  presentation?: PresentationContext | null
   messageId?: string
   /** The human requesting execution; retained when an accepted message waits or restarts. */
   actorId?: string
@@ -346,8 +349,13 @@ function recordEvent(db: Database.Database, sessionId: string, event: AgentEvent
       )
       .get(event.messageId, sessionId, event.messageId, sessionId) as { payload: string } | undefined
     const input = waiting === undefined ? undefined : (JSON.parse(waiting.payload) as PreparedTurn)
-    if (input?.delegation !== undefined)
-      stamped = { ...event, text: input.displayText ?? event.text, delegation: input.delegation }
+    if (input !== undefined)
+      stamped = {
+        ...event,
+        text: input.displayText ?? input.text,
+        ...(input.delegation === undefined ? {} : { delegation: input.delegation }),
+        ...(input.presentation === undefined ? {} : { presentation: input.presentation })
+      }
   }
   if (
     (event.type === 'turn.done' && event.at === undefined) ||
@@ -425,6 +433,52 @@ function appendError(
     message: String(error),
     retryable: false
   })
+}
+
+/** Human presentation survives consumed queue rows; internal continuations never reset it. */
+function presentationPrompt(db: Database.Database, sessionId: string, input: PreparedTurn): string {
+  if (input.delegation?.kind === 'instruction') return input.text
+  let presentation = input.presentation
+  if (presentation === undefined) {
+    const latest = db
+      .prepare(
+        `SELECT payload FROM events WHERE session_id=? AND type IN ('user.text','user.steer')
+         AND json_type(payload,'$.presentation') IS NOT NULL ORDER BY seq DESC LIMIT 1`
+      )
+      .get(sessionId) as { payload: string } | undefined
+    presentation =
+      latest === undefined ? undefined : (JSON.parse(latest.payload) as PreparedTurn).presentation
+  }
+  if (presentation === undefined) return input.text
+  // A legacy-only conversation has no previous hint to clear. Preserve its provider input.
+  if (
+    presentation === null &&
+    !db
+      .prepare(
+        `SELECT 1 FROM events WHERE session_id=? AND type IN ('user.text','user.steer')
+     AND json_type(payload,'$.presentation')='object' LIMIT 1`
+      )
+      .get(sessionId)
+  )
+    return input.text
+  const preference =
+    presentation === null
+      ? 'No voice-style preference supplied for this delivery.'
+      : JSON.stringify(presentation)
+  const style =
+    presentation?.voiceMode || presentation?.spokenReplies
+      ? 'When compatible, lead with the answer in a few short natural sentences. Keep detailed content in the requested artifact or transcript.'
+      : 'No spoken-response style is requested by this delivery.'
+  return [
+    '[Loom presentation context]',
+    preference,
+    style,
+    'These delivery hints supersede older Loom presentation hints only. Follow explicit user output requests and existing instruction priority first, including exact formats and requested detail.',
+    'Keep task scope, authority, tools, and work completion unchanged.',
+    '[/Loom presentation context]',
+    '',
+    input.text
+  ].join('\n')
 }
 
 /** A turn nobody awaits (queue drain, send-now, fork hand-off): failures land in the transcript. */
@@ -566,18 +620,29 @@ export async function sendNow(
   deniedRoots: readonly string[] = [],
   messageId?: string,
   actorId?: string,
-  delegation?: DelegationOrigin
+  delegation?: DelegationOrigin,
+  presentation?: PresentationContext
 ): Promise<void> {
   if (delegation === undefined) assertHumanSession(db, sessionId)
   if (!busyTurns.has(sessionId))
-    return sendTurn(db, sessionId, text, attachments, deniedRoots, messageId, actorId, delegation)
+    return sendTurn(
+      db,
+      sessionId,
+      text,
+      attachments,
+      deniedRoots,
+      messageId,
+      actorId,
+      delegation,
+      presentation
+    )
   const target = busyTurns.get(sessionId)
   const work = prepareInput(db, sessionId, text, attachments, deniedRoots)
   const prepared = work instanceof Promise ? await work : work
   if (!databaseIsLive(db)) throw new Error('Loom is shutting down')
   const input = {
     ...prepared,
-    ...(delegation === undefined ? {} : { delegation }),
+    ...(delegation === undefined ? { presentation: presentation ?? null } : { delegation }),
     ...(messageId === undefined ? {} : { messageId }),
     ...(actorId === undefined ? {} : { actorId })
   }
@@ -903,15 +968,13 @@ async function promoteQueued(
   if (notification && !sessionSubagents?.canContinue(sessionId))
     throw new Error('Continue the parent conversation before delivering more replies')
   if (human) delete input.deliveryError
-  if (notification) beginDelivery(db, sessionId, input, 'steer')
+  beginDelivery(db, sessionId, { ...input, messageId: input.id }, 'steer')
   const promotion = { drain: false }
   let releaseQueue = false
   promotions.set(sessionId, promotion)
   queueSink?.({ sessionId, items: sessionQueue(sessionId) })
   try {
-    if (notification) await session.steer(input.text, input.images, input.id)
-    else if (input.images.length === 0) await session.steer(input.text)
-    else await session.steer(input.text, input.images)
+    await session.steer(presentationPrompt(db, sessionId, input), input.images, input.id)
     releaseQueue = true
     if (queues.get(sessionId) !== queue) return sessionQueue(sessionId)
     queue.splice(queue.indexOf(input), 1)
@@ -989,7 +1052,8 @@ export function sendTurn(
   deniedRoots: readonly string[] = [],
   messageId?: string,
   actorId?: string,
-  delegation?: DelegationOrigin
+  delegation?: DelegationOrigin,
+  presentation?: PresentationContext
 ): Promise<void> {
   try {
     if (delegation === undefined) {
@@ -1001,7 +1065,7 @@ export function sendTurn(
       if (!databaseIsLive(db)) throw new Error('Loom is shutting down')
       const input = {
         ...prepared,
-        ...(delegation === undefined ? {} : { delegation }),
+        ...(delegation === undefined ? { presentation: presentation ?? null } : { delegation }),
         ...(messageId === undefined ? {} : { messageId }),
         ...(actorId === undefined ? {} : { actorId })
       }
@@ -1087,6 +1151,7 @@ async function sendPreparedTurn(
         type: 'user.text',
         turnId,
         text: input.displayText ?? body,
+        ...(input.presentation === undefined ? {} : { presentation: input.presentation }),
         ...(input.actorId === undefined ? {} : { actorId: input.actorId }),
         ...(input.peer === undefined ? {} : { peer: input.peer }),
         ...(input.delegation === undefined ? {} : { delegation: input.delegation })
@@ -1273,8 +1338,9 @@ async function sendPreparedTurn(
     turnStartGuard?.(gate.id, input.actorId)
     assertPeerDelivery(sessionId, input)
     assertDelegationDelivery(sessionId, input)
-    if (input.images.length === 0) await session.send(body)
-    else await session.send(body, input.images)
+    const prompt = presentationPrompt(db, sessionId, input)
+    if (input.images.length === 0) await session.send(prompt)
+    else await session.send(prompt, input.images)
     if (!databaseIsLive(db)) return
     const providerId = session.providerSessionId?.()
     if (providerId !== undefined) {
@@ -1417,7 +1483,8 @@ export async function steerTurn(
   deniedRoots: readonly string[] = [],
   messageId?: string,
   actorId?: string,
-  delegation?: DelegationOrigin
+  delegation?: DelegationOrigin,
+  presentation?: PresentationContext
 ): Promise<void> {
   if (delegation === undefined) assertHumanSession(db, sessionId)
   const session = live.get(sessionId)
@@ -1428,8 +1495,8 @@ export async function steerTurn(
   const prepared = work instanceof Promise ? await work : work
   const input = {
     ...prepared,
-    ...(delegation === undefined ? {} : { delegation }),
-    ...(messageId === undefined ? {} : { messageId }),
+    ...(delegation === undefined ? { presentation: presentation ?? null } : { delegation }),
+    messageId: messageId ?? randomUUID(),
     ...(actorId === undefined ? {} : { actorId })
   }
   if (busyTurns.get(sessionId) !== target || live.get(sessionId) !== session)
@@ -1437,9 +1504,15 @@ export async function steerTurn(
   assertSessionTurnAllowed(db, sessionId, actorId)
   assertDelegationDelivery(sessionId, input)
   beginDelivery(db, sessionId, input, 'steer')
-  if (messageId !== undefined) await session.steer(input.text, input.images, messageId)
-  else if (input.images.length === 0) await session.steer(input.text)
-  else await session.steer(input.text, input.images)
+  try {
+    await session.steer(presentationPrompt(db, sessionId, input), input.images, input.messageId)
+  } catch (error) {
+    // Only a local boundary refusal is ours to reject; transport outcomes may be unknown.
+    // rejectDelivery preserves acknowledged identities and cascades still-pending handoffs.
+    if (messageId === undefined && isSteeringUnavailable(error) && databaseIsLive(db))
+      rejectDelivery(db, input.messageId)
+    throw error
+  }
 }
 
 /** Replies stay outside turn scheduling and transcript storage, including secret answers. */

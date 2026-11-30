@@ -6,7 +6,9 @@ import Database from 'better-sqlite3'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { EventQueue } from '../src/main/agents/queue'
 import type { RunningSession } from '../src/main/agents/types'
+import { SteeringUnavailableError } from '../src/main/agents/steering'
 import type { AgentEvent } from '../src/shared/events'
+import type { PresentationContext } from '../src/shared/presentation'
 import type * as ServiceModule from '../src/main/sessions/service'
 
 type Service = typeof ServiceModule
@@ -118,8 +120,16 @@ async function boot(existing?: Database.Database) {
       starting = promise
     },
     create: () => service.createSession(db, tab, 'test instructions'),
-    call: (channel: string, sessionId: string, text: string, messageId: string) =>
-      Promise.resolve(dispatch(channel, { sessionId, text, attachments: [], messageId }, { userId: 'test' }))
+    call: (
+      channel: string,
+      sessionId: string,
+      text: string,
+      messageId: string,
+      presentation?: PresentationContext
+    ) =>
+      Promise.resolve(
+        dispatch(channel, { sessionId, text, attachments: [], messageId, presentation }, { userId: 'test' })
+      )
   }
 }
 
@@ -408,4 +418,356 @@ it('matches guidance receipts by identity when two inputs have the same text', a
   await restarted.call('sessions:steer', session.id, 'same guidance', 'guidance-2')
   expect(restarted.service.sessionQueue(session.id)).toHaveLength(1)
   expect(restarted.sent).toEqual([])
+})
+
+const voicePresentation: PresentationContext = {
+  voiceMode: true,
+  spokenReplies: true,
+  inputOrigin: 'speech'
+}
+const textPresentation: PresentationContext = {
+  voiceMode: false,
+  spokenReplies: false,
+  inputOrigin: 'typed'
+}
+
+it.each(['local', 'runner'] as const)(
+  'preserves the %s queued snapshot across restart without replaying or recapturing it',
+  async (route) => {
+    const h = await boot()
+    const session = h.create()
+    await h.call('sessions:send', session.id, 'running', 'running')
+    if (route === 'runner') {
+      await h.call('sessions:send', session.id, 'queued', 'queued', voicePresentation)
+      // Retrying an accepted identity cannot replace its first snapshot or duplicate work.
+      await h.call('sessions:send', session.id, 'queued', 'queued', textPresentation)
+    } else {
+      await h.service.sendTurn(
+        h.db,
+        session.id,
+        'queued',
+        [],
+        [],
+        undefined,
+        undefined,
+        undefined,
+        voicePresentation
+      )
+    }
+    const queued = h.db.prepare('SELECT payload FROM queued_messages WHERE session_id=?').get(session.id) as {
+      payload: string
+    }
+    expect(JSON.parse(queued.payload).presentation).toEqual(voicePresentation)
+    const restarted = await boot(new Database(h.db.serialize()))
+    expect(restarted.sent).toEqual([])
+    expect(restarted.service.sessionQueue(session.id)).toHaveLength(1)
+    restarted.service.resumeSessionQueue(restarted.db, session.id)
+    await vi.waitFor(() => expect(restarted.sent).toHaveLength(1))
+    expect(restarted.sent[0]).toContain(JSON.stringify(voicePresentation))
+    expect(restarted.service.sessionEvents(restarted.db, session.id).at(-1)).toMatchObject({
+      type: 'user.text',
+      text: 'queued',
+      presentation: voicePresentation
+    })
+    expect(restarted.service.sessionQueue(session.id)).toEqual([])
+  }
+)
+
+it('retains delivered human framing through question followups and resets only on legacy human input', async () => {
+  const h = await boot()
+  const session = h.create()
+  await h.service.sendTurn(
+    h.db,
+    session.id,
+    'Return exact JSON',
+    [],
+    [],
+    undefined,
+    undefined,
+    undefined,
+    voicePresentation
+  )
+  expect(h.sent[0]).toContain('explicit user')
+  h.streams[0]!.push({ type: 'turn.done', turnId: 'first', stopReason: 'end' })
+  await flush()
+  h.streams[0]!.push({
+    type: 'question.requested',
+    turnId: 'first',
+    requestId: 'question',
+    blocking: false,
+    questions: [
+      {
+        id: 'choice',
+        header: 'Choice',
+        question: 'Which?',
+        isOther: false,
+        isSecret: false,
+        options: [{ label: 'A', description: 'A' }]
+      }
+    ]
+  })
+  await flush()
+  await h.service.answerSessionQuestion(h.db, session.id, {
+    requestId: 'question',
+    answers: { choice: ['A'] }
+  })
+  await vi.waitFor(() => expect(h.sent).toHaveLength(2))
+  expect(h.sent[1]).toContain(JSON.stringify(voicePresentation))
+  const followup = h.service.sessionEvents(h.db, session.id).findLast((event) => event.type === 'user.text')!
+  expect(followup).not.toHaveProperty('presentation')
+  h.streams[0]!.push({ type: 'turn.done', turnId: 'followup', stopReason: 'end' })
+  await flush()
+  await h.service.sendNow(h.db, session.id, 'Legacy client requests full Markdown')
+  expect(h.sent.at(-1)).toContain('No voice-style preference supplied')
+  expect(h.sent.at(-1)).toContain('explicit user')
+  expect(h.service.sessionEvents(h.db, session.id).at(-1)).toMatchObject({
+    type: 'user.text',
+    text: 'Legacy client requests full Markdown',
+    presentation: null
+  })
+})
+
+it('correlates local steering acknowledgements without leaking envelopes and recovers unacknowledged guidance once', async () => {
+  const h = await boot()
+  const session = h.create()
+  await h.service.sendTurn(h.db, session.id, 'root task')
+  h.streams[0]!.push({ type: 'turn.started', turnId: 'active', at: 1 })
+  await flush()
+  const received: Array<{ text: string; messageId: string | undefined }> = []
+  h.sessions[0]!.steer = async (text, _images, messageId) => {
+    received.push({ text, messageId })
+  }
+  await h.service.steerTurn(
+    h.db,
+    session.id,
+    'same guidance',
+    [],
+    [],
+    undefined,
+    undefined,
+    undefined,
+    voicePresentation
+  )
+  expect(received[0]!.messageId).toBeTypeOf('string')
+  expect(received[0]!.text).toContain(JSON.stringify(voicePresentation))
+  h.streams[0]!.push({
+    type: 'user.steer',
+    turnId: 'active',
+    text: received[0]!.text,
+    messageId: received[0]!.messageId!
+  })
+  await flush()
+  expect(h.service.sessionEvents(h.db, session.id).at(-1)).toMatchObject({
+    type: 'user.steer',
+    turnId: 'active',
+    text: 'same guidance',
+    presentation: voicePresentation
+  })
+  expect(h.db.prepare('SELECT * FROM pending_deliveries').all()).toEqual([])
+  await h.service.steerTurn(
+    h.db,
+    session.id,
+    'same guidance',
+    [],
+    [],
+    undefined,
+    undefined,
+    undefined,
+    textPresentation
+  )
+  const restarted = await boot(new Database(h.db.serialize()))
+  expect(restarted.service.sessionQueue(session.id)).toHaveLength(1)
+  expect(restarted.sent).toEqual([])
+  restarted.service.resumeSessionQueue(restarted.db, session.id)
+  await vi.waitFor(() => expect(restarted.sent).toHaveLength(1))
+  expect(restarted.sent[0]).toContain(JSON.stringify(textPresentation))
+  expect(restarted.service.sessionEvents(restarted.db, session.id).at(-1)).toMatchObject({
+    type: 'user.text',
+    text: 'same guidance',
+    presentation: textPresentation
+  })
+})
+
+it('uses the latest delivered human preference for stale child results without copying it into worker instructions', async () => {
+  const h = await boot()
+  const session = h.create()
+  await h.service.sendTurn(
+    h.db,
+    session.id,
+    'old task',
+    [],
+    [],
+    undefined,
+    undefined,
+    undefined,
+    voicePresentation
+  )
+  const rootId = h.service.sessionEvents(h.db, session.id)[0]!.turnId!
+  const controller = {
+    assertDelivery: vi.fn(),
+    paused: () => false,
+    canContinue: () => true,
+    recordEvent: () => {},
+    flush: () => {},
+    resumeParent: () => {},
+    finishStream: () => {}
+  }
+  h.service.setSessionSubagents(controller as unknown as Parameters<Service['setSessionSubagents']>[0])
+  try {
+    // Receipt timing is controlled: an acknowledged HUMAN steer is newer than the root task.
+    const guidance: string[] = []
+    h.sessions[0]!.steer = async (text, _images, messageId) => {
+      guidance.push(text)
+      h.streams[0]!.push({ type: 'user.steer', turnId: 'active', text, ...(messageId ? { messageId } : {}) })
+    }
+    await h.service.steerTurn(
+      h.db,
+      session.id,
+      'new framing',
+      [],
+      [],
+      undefined,
+      undefined,
+      undefined,
+      textPresentation
+    )
+    await flush()
+    // A still-queued voice request must not replace the delivered preference.
+    await h.service.sendTurn(
+      h.db,
+      session.id,
+      'future task',
+      [],
+      [],
+      undefined,
+      undefined,
+      undefined,
+      voicePresentation
+    )
+    const delegation = {
+      kind: 'result' as const,
+      parentSessionId: session.id,
+      childSessionId: 'child',
+      requestId: 'assignment',
+      rootId
+    }
+    await h.service.receiveSubagentMessage(h.db, session.id, {
+      text: 'old result',
+      displayText: 'Child report',
+      images: [],
+      messageId: 'result',
+      delegation
+    })
+    // Human queue is first; explicitly promote the result through the same supported queue path.
+    await h.service.steerQueued(h.db, session.id, 'result')
+    await flush()
+    expect(guidance.at(-1)).toContain(JSON.stringify(textPresentation))
+    expect(guidance.at(-1)).not.toContain(JSON.stringify(voicePresentation))
+    const result = h.service.sessionEvents(h.db, session.id).findLast((event) => event.type === 'user.steer')!
+    expect(result).toMatchObject({ text: 'Child report', delegation })
+    expect(result).not.toHaveProperty('presentation')
+    expect(controller.assertDelivery).toHaveBeenCalledWith(session.id, delegation)
+    // Delegated worker instructions cannot inherit the human preference even in retained history.
+    h.streams[0]!.push({ type: 'turn.done', turnId: 'active', stopReason: 'end' })
+    await vi.waitFor(() => expect(h.sent).toHaveLength(2))
+    h.streams[0]!.push({ type: 'turn.done', turnId: 'future', stopReason: 'end' })
+    await flush()
+    await h.service.sendTurn(h.db, session.id, 'Worker must give full report', [], [], undefined, undefined, {
+      ...delegation,
+      kind: 'instruction'
+    })
+    expect(h.sent.at(-1)).toBe('Worker must give full report')
+  } finally {
+    h.service.setSessionSubagents(null)
+  }
+})
+
+it('does not restore definitely refused local steering as waiting work after restart', async () => {
+  const h = await boot()
+  const session = h.create()
+  await h.service.sendTurn(h.db, session.id, 'root task')
+  let rejectedId: string | undefined
+  h.sessions[0]!.steer = async (_text, _images, messageId) => {
+    rejectedId = messageId
+    throw new SteeringUnavailableError('The turn ended before guidance was delivered')
+  }
+  await expect(h.service.steerTurn(h.db, session.id, 'refused guidance')).rejects.toThrow(
+    'before guidance was delivered'
+  )
+  expect(rejectedId).toBeTypeOf('string')
+  expect(h.db.prepare('SELECT * FROM pending_deliveries').all()).toEqual([])
+  expect(h.db.prepare('SELECT 1 FROM accepted_messages WHERE id=?').get(rejectedId)).toBeUndefined()
+  const restarted = await boot(new Database(h.db.serialize()))
+  expect(restarted.service.sessionQueue(session.id)).toEqual([])
+  expect(restarted.sent).toEqual([])
+})
+
+it('keeps uncertain local transport outcomes waiting without executing them after restart', async () => {
+  const h = await boot()
+  const session = h.create()
+  await h.service.sendTurn(h.db, session.id, 'root task')
+  h.sessions[0]!.steer = async () => {
+    throw new Error('connection closed before acknowledgement')
+  }
+  await expect(h.service.steerTurn(h.db, session.id, 'possibly received guidance')).rejects.toThrow(
+    'connection closed'
+  )
+  const restarted = await boot(new Database(h.db.serialize()))
+  expect(restarted.service.sessionQueue(session.id).map((input) => input.text)).toEqual([
+    'possibly received guidance'
+  ])
+  expect(restarted.sent).toEqual([])
+})
+
+it('does not erase a recorded local acknowledgement when steering later reports a boundary failure', async () => {
+  const h = await boot()
+  const session = h.create()
+  await h.service.sendTurn(h.db, session.id, 'root task')
+  let receivedId: string | undefined
+  h.sessions[0]!.steer = async (text, _images, messageId) => {
+    receivedId = messageId
+    h.streams[0]!.push({ type: 'user.steer', turnId: 'active', text, messageId: messageId! })
+    await flush()
+    throw new SteeringUnavailableError('Turn ended after receipt')
+  }
+  await expect(h.service.steerTurn(h.db, session.id, 'recorded guidance')).rejects.toThrow('after receipt')
+  expect(h.db.prepare('SELECT 1 FROM accepted_messages WHERE id=?').get(receivedId)).toBeDefined()
+  expect(h.db.prepare('SELECT * FROM pending_deliveries').all()).toEqual([])
+  const restarted = await boot(new Database(h.db.serialize()))
+  expect(restarted.service.sessionEvents(restarted.db, session.id).at(-1)).toMatchObject({
+    type: 'user.steer',
+    text: 'recorded guidance',
+    presentation: null,
+    messageId: receivedId
+  })
+  expect(restarted.service.sessionQueue(session.id)).toEqual([])
+  expect(restarted.sent).toEqual([])
+})
+
+it('preserves identified runner rejection and retry semantics without silently accepting failure', async () => {
+  const h = await boot()
+  const session = h.create()
+  await h.service.sendTurn(h.db, session.id, 'root task')
+  const steer = vi
+    .fn<NonNullable<RunningSession['steer']>>()
+    .mockRejectedValueOnce(new SteeringUnavailableError('Turn ended before guidance was delivered'))
+    .mockImplementation(async (text, _images, messageId) => {
+      h.streams[0]!.push({ type: 'user.steer', turnId: 'active', text, messageId: messageId! })
+      await flush()
+    })
+  h.sessions[0]!.steer = steer
+  await expect(h.call('sessions:steer', session.id, 'retry guidance', 'cloud-guidance')).rejects.toThrow(
+    'before guidance was delivered'
+  )
+  expect(h.db.prepare('SELECT 1 FROM accepted_messages WHERE id=?').get('cloud-guidance')).toBeUndefined()
+  // deliverOnce releases a refused identity; its pending row cascades with the acceptance marker.
+  expect(h.db.prepare('SELECT 1 FROM pending_deliveries WHERE id=?').get('cloud-guidance')).toBeUndefined()
+  await h.call('sessions:steer', session.id, 'retry guidance', 'cloud-guidance')
+  await h.call('sessions:steer', session.id, 'retry guidance', 'cloud-guidance')
+  expect(steer).toHaveBeenCalledTimes(2)
+  expect(h.db.prepare('SELECT * FROM pending_deliveries').all()).toEqual([])
+  expect(h.db.prepare('SELECT 1 FROM accepted_messages WHERE id=?').get('cloud-guidance')).toBeDefined()
+  expect(
+    h.service.sessionEvents(h.db, session.id).filter((event) => event.type === 'user.steer')
+  ).toHaveLength(1)
 })

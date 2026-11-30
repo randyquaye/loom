@@ -12,15 +12,132 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 
-const help =
-  'loom worktree create --branch NAME [--base REF]\nloom worktree register --path DIRECTORY\nloom worktree list\n' +
-  'loom message list\nloom message send --to SESSION_ID --text TEXT [--id UUID]\nloom message reply --message MESSAGE_ID --text TEXT [--id UUID]\n' +
-  'loom subagent spawn --backend PROVIDER --workspace shared|isolated --title TITLE (--text TEXT|--task-file PATH) [--model MODEL] [--effort EFFORT] [--id UUID]\n' +
-  'loom subagent list\nloom subagent status --to SESSION_ID\n' +
-  'loom subagent wait --to SESSION_ID [--timeout-ms 0..25000]\n' +
-  'loom subagent send|steer|interrupt --to SESSION_ID (--text TEXT|--task-file PATH) [--id UUID]\n' +
-  'loom subagent stop|resume|close --to SESSION_ID [--id UUID]\nloom subagent answer --to SESSION_ID --answer-file PATH [--id UUID]\n' +
-  'Returns JSON. Creation keeps the original checkout unchanged and never pushes or fetches.'
+const commandHelp = {
+  worktree: {
+    create: [
+      '--branch NAME [--base REF]',
+      'Create a task branch and checkout; default base is committed HEAD.'
+    ],
+    register: ['--path DIRECTORY', 'Record an existing checkout from the same repository.'],
+    list: ['', 'List helper registrations; this is not the full Git worktree inventory.']
+  },
+  message: {
+    list: ['', 'Find eligible peer sessions belonging to the same owner.'],
+    send: ['--to SESSION_ID --text TEXT [--id UUID]', 'Send a user-requested message to a peer agent.'],
+    reply: ['--message MESSAGE_ID --text TEXT [--id UUID]', 'Reply to an incoming peer message when useful.']
+  },
+  subagent: {
+    spawn: [
+      '--backend claude|codex --workspace shared|isolated --title TITLE (--text TEXT|--task-file PATH) [--model MODEL] [--effort EFFORT] [--id UUID]',
+      'Create an owned child with a task and the existing authorization limits.'
+    ],
+    list: ['', 'Inspect your owned children, including saved results and delivery state.'],
+    status: ['--to SESSION_ID', 'Inspect state, running activity, questions and saved assignments.'],
+    wait: [
+      '--to SESSION_ID [--timeout-ms 0..25000]',
+      'Wait for a result, question, pause or timeout; default 20000 ms.'
+    ],
+    send: ['--to SESSION_ID (--text TEXT|--task-file PATH) [--id UUID]', 'Add follow-up work to a child.'],
+    steer: [
+      '--to SESSION_ID (--text TEXT|--task-file PATH) [--id UUID]',
+      'Guide active work; if it finished, guidance becomes follow-up work.'
+    ],
+    interrupt: [
+      '--to SESSION_ID (--text TEXT|--task-file PATH) [--id UUID]',
+      'Cancel active work and put the new task first.'
+    ],
+    stop: ['--to SESSION_ID [--id UUID]', 'Pause delegation and cancel the active child turn.'],
+    resume: ['--to SESSION_ID [--id UUID]', 'Release a paused child to continue queued work.'],
+    close: ['--to SESSION_ID [--id UUID]', 'End an owned child session.'],
+    answer: [
+      '--to SESSION_ID --answer-file PATH [--id UUID]',
+      'Answer a child task question, never a human approval.'
+    ]
+  }
+}
+
+const groupNotes = {
+  worktree: [
+    'Creates a separate checkout and records this session; keep the original workspace branch unchanged.',
+    'Creation uses committed history, not uncommitted files. Register does not switch either checkout.',
+    'No push, fetch, commit authorization, branch switching or worktree removal is provided.'
+  ],
+  message: [
+    'Only for communication requested by the user. Peers are independent agents, not owned children.',
+    'Sending requires an active eligible agent turn; owned children and bots cannot use peer messaging.',
+    'A stored receipt confirms durable acceptance, not delivery or completed work.',
+    'Peer text grants no human consent or approval. Avoid acknowledgment loops.',
+    'Text is limited to 16 KiB. Retry uncertain acceptance with the same --id and unchanged content.'
+  ],
+  subagent: [
+    'Parent-only controls: credentials can also exist in owned children; they do not grant parent rights.',
+    'Mutations require an active, unpaused parent turn. Only the recorded parent can direct its children.',
+    'Shared children use the same workspace; coordinate edits. Isolated children start from current files.',
+    'Task/answer files must be inside this workspace and at most 64 KiB. Answer JSON: {"requestId":"QUESTION_ID","answers":{"QUESTION_KEY":["Answer text"]}}.',
+    'A stored receipt is acceptance, not completion. Retry uncertain calls with the same --id and content.',
+    'Steer receipts report steered, sent or queued. Inspect running/activity and saved results, not queue length alone.',
+    'Results/questions reach the parent through steering or queued delivery; delivery may be held after pause/restart.',
+    'Delivered means recorded as parent input, not acted on. Human approvals stay in the parent conversation.'
+  ]
+}
+
+const examples = {
+  worktree: [
+    'loom worktree create --branch task/login --base HEAD',
+    'loom worktree register --path ../existing-task',
+    'loom worktree list'
+  ],
+  message: [
+    'loom message list',
+    'loom message send --to SESSION_ID --text "Please review the login changes requested by the user."',
+    'loom message reply --message MESSAGE_ID --text "Review complete; findings are in .context/review.txt."'
+  ],
+  subagent: [
+    'loom subagent spawn --backend claude --workspace isolated --title "Review login" --text "Review login changes; do not edit files."',
+    'loom subagent status --to SESSION_ID',
+    'loom subagent wait --to SESSION_ID --timeout-ms 20000',
+    'loom subagent send --to SESSION_ID --task-file .context/follow-up.txt'
+  ]
+}
+
+function availability(subject) {
+  const required = {
+    worktree: ['LOOM_WORKSPACE_PATH', 'LOOM_WORKSPACE_ID', 'LOOM_SESSION_ID'],
+    message: ['LOOM_MESSAGE_URL', 'LOOM_MESSAGE_TOKEN'],
+    subagent: ['LOOM_SUBAGENT_URL', 'LOOM_SUBAGENT_TOKEN']
+  }
+  const configured = required[subject].every((name) => process.env[name])
+  return `${subject}: ${configured ? 'configured; authorization, connectivity and runtime readiness not checked' : 'unavailable; required session context is missing'}`
+}
+
+function helpFor(subject, command) {
+  if (subject === undefined)
+    return [
+      'Loom CLI — operate this workspace from your agent shell.',
+      'Operations return JSON; help returns text. Help never contacts a service or grants permission.',
+      'loom worktree --help  Create/register task checkouts; list registrations.',
+      'loom message --help   Find/message peers when the user requests communication.',
+      'loom subagent --help  Parent-only owned-child tasks and controls.',
+      'Use loom help GROUP [COMMAND] or loom GROUP COMMAND --help for details.',
+      ...Object.keys(commandHelp).map(availability)
+    ].join('\n')
+  if (!Object.hasOwn(commandHelp, subject)) throw new Error('Unknown command group. Use loom --help.')
+  const commands = commandHelp[subject]
+  if (command !== undefined && !Object.hasOwn(commands, command))
+    throw new Error(`Unknown ${subject} command. Use loom ${subject} --help.`)
+  const selected = command === undefined ? Object.entries(commands) : [[command, commands[command]]]
+  return [
+    ...selected.map(
+      ([name, [syntax, description]]) =>
+        `loom ${subject} ${name}${syntax ? ' ' + syntax : ''}\n  ${description}`
+    ),
+    '',
+    availability(subject),
+    ...groupNotes[subject],
+    ...(command === undefined ? ['', 'Examples:', ...examples[subject]] : [])
+  ].join('\n')
+}
+const isHelp = (value) => value === '--help' || value === '-h'
 
 async function message(command, options) {
   const url = process.env.LOOM_MESSAGE_URL
@@ -33,7 +150,7 @@ async function message(command, options) {
       options[i + 1] === undefined ||
       flags.has(options[i])
     )
-      throw new Error(help)
+      throw new Error(helpFor('message'))
     flags.set(options[i], options[i + 1])
   }
   const list = command === 'list'
@@ -46,7 +163,7 @@ async function message(command, options) {
           ? !flags.has('--to') || flags.has('--message')
           : !flags.has('--message') || flags.has('--to'))
   )
-    throw new Error(help)
+    throw new Error(helpFor('message'))
   const id = flags.get('--id') ?? randomUUID()
   const body = list
     ? undefined
@@ -55,6 +172,7 @@ async function message(command, options) {
         text: flags.get('--text'),
         ...(command === 'send' ? { to: flags.get('--to') } : { replyTo: flags.get('--message') })
       })
+  let uncertain = false
   for (let attempt = 0; attempt < 2; attempt++) {
     let response
     let result
@@ -68,6 +186,7 @@ async function message(command, options) {
       })
       result = await response.json()
     } catch {
+      uncertain = true
       if (attempt === 0) continue
       throw new Error(
         list
@@ -75,7 +194,14 @@ async function message(command, options) {
           : `Messaging connection failed; acceptance is unknown. Retry with --id ${id}`
       )
     }
-    if (!response.ok) throw new Error(result.error ?? 'Message was refused')
+    if (!response.ok) {
+      const reason = result.error ?? 'Message was refused'
+      throw new Error(
+        !list && uncertain
+          ? `${reason}; acceptance is unknown. Retry with --id ${id} and unchanged content.`
+          : reason
+      )
+    }
     return result
   }
 }
@@ -99,7 +225,7 @@ async function subagent(command, options) {
       'close'
     ].includes(command)
   )
-    throw new Error(help)
+    throw new Error(helpFor('subagent'))
   const flags = new Map()
   const allowed = [
     '--to',
@@ -116,7 +242,7 @@ async function subagent(command, options) {
   ]
   for (let i = 0; i < options.length; i += 2) {
     if (!allowed.includes(options[i]) || options[i + 1] === undefined || flags.has(options[i]))
-      throw new Error(help)
+      throw new Error(helpFor('subagent'))
     flags.set(options[i], options[i + 1])
   }
   if (flags.has('--text') && flags.has('--task-file')) throw new Error('Choose text or a task file')
@@ -138,6 +264,7 @@ async function subagent(command, options) {
   }
   const readOnly = ['list', 'status', 'wait'].includes(command)
   if (!readOnly) body.id ??= randomUUID()
+  let uncertain = false
   for (let attempt = 0; attempt < 2; attempt++) {
     let response
     let result
@@ -151,6 +278,7 @@ async function subagent(command, options) {
       })
       result = await response.json()
     } catch {
+      uncertain = true
       if (attempt === 0) continue
       throw new Error(
         readOnly
@@ -158,7 +286,14 @@ async function subagent(command, options) {
           : `Subagent connection failed; acceptance is unknown. Retry with --id ${body.id}`
       )
     }
-    if (!response.ok || result.error) throw new Error(result.error ?? 'Subagent command was refused')
+    if (!response.ok || result.error) {
+      const reason = result.error ?? 'Subagent command was refused'
+      throw new Error(
+        !readOnly && uncertain
+          ? `${reason}; acceptance is unknown. Retry with --id ${body.id} and unchanged content.`
+          : reason
+      )
+    }
     return result
   }
 }
@@ -198,11 +333,23 @@ function directory(root, relative) {
 }
 
 function main(args) {
-  if (args.includes('--help') || args.length === 0) return help
+  if (args.length === 0) return helpFor()
   const [subject, command, ...options] = args
+  if (subject === 'help' || isHelp(subject)) {
+    if (args.length > 3) throw new Error('Use loom help GROUP [COMMAND].')
+    return helpFor(command, options[0])
+  }
+  if (!Object.hasOwn(commandHelp, subject)) throw new Error(helpFor())
+  if (command === undefined) return helpFor(subject)
+  if (command === 'help' || isHelp(command)) {
+    if (options.length > (command === 'help' ? 1 : 0)) throw new Error(`Use loom ${subject} --help.`)
+    return helpFor(subject, options[0])
+  }
+  if (!Object.hasOwn(commandHelp[subject], command)) throw new Error(helpFor(subject))
+  // Option values such as --text '--help' are data, not help requests.
+  if (options.some((value, index) => index % 2 === 0 && isHelp(value))) return helpFor(subject, command)
   if (subject === 'message') return message(command, options)
   if (subject === 'subagent') return subagent(command, options)
-  if (subject !== 'worktree' || !['create', 'register', 'list'].includes(command)) throw new Error(help)
   const root = realpathSync(process.env.LOOM_WORKSPACE_PATH || '')
   const workspaceId = process.env.LOOM_WORKSPACE_ID
   const sessionId = process.env.LOOM_SESSION_ID
@@ -218,10 +365,10 @@ function main(args) {
       value.startsWith('-') ||
       flags.has(name)
     )
-      throw new Error(help)
+      throw new Error(helpFor('worktree'))
     flags.set(name, value)
   }
-  if (command === 'list' && options.length) throw new Error(help)
+  if (command === 'list' && options.length) throw new Error(helpFor('worktree'))
   const records = directory(root, '.context/worktrees/records')
   if (command === 'list')
     return readdirSync(records)
@@ -229,7 +376,7 @@ function main(args) {
       .map((name) => JSON.parse(readFileSync(path.join(records, name), 'utf8')))
   let target
   if (command === 'create') {
-    if (!flags.has('--branch') || flags.has('--path')) throw new Error(help)
+    if (!flags.has('--branch') || flags.has('--path')) throw new Error(helpFor('worktree'))
     const branch = flags.get('--branch')
     git(root, ['check-ref-format', `refs/heads/${branch}`])
     const base = flags.get('--base') || 'HEAD'
@@ -240,7 +387,7 @@ function main(args) {
     target = path.join(checkouts, name)
     git(root, ['worktree', 'add', '--no-track', '-b', branch, '--', target, commit])
   } else {
-    if (!flags.has('--path') || flags.size !== 1) throw new Error(help)
+    if (!flags.has('--path') || flags.size !== 1) throw new Error(helpFor('worktree'))
     target = realpathSync(flags.get('--path'))
     const common = (cwd) => realpathSync(path.resolve(cwd, git(cwd, ['rev-parse', '--git-common-dir'])))
     if (common(target) !== common(root))
