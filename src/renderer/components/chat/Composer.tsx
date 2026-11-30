@@ -144,7 +144,7 @@ function useComposeText(key: string) {
 
 /**
  * No session yet: the picker shows the loadout's first entry until the user
- * picks something, and sending creates the session with what it shows. The
+ * picks something; sending or entering voice creates the session with what it shows. The
  * default is derived, not copied into state, so it tracks Settings edits and
  * late-loading catalogs without a sync effect.
  */
@@ -156,7 +156,7 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
   const [picked, setPicked] = useState<Choice | null>(null)
   const draftKey = `new:${workspaceId}`
   const { text, setText, ref } = useComposeText(draftKey)
-  const [pending, setPending] = useState<Flow | 'message' | null>(null)
+  const [pending, setPending] = useState<Flow | 'message' | 'voice' | null>(null)
   const inFlight = useRef(false)
   const busy = pending !== null
   const attachments = useUi((state) => state.attachmentsBySession[draftKey]) ?? []
@@ -165,7 +165,7 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
   const choice: Choice = picked ?? initialChoice(loadout, modelsByBackend)
   const { backend, model, effort } = choice
 
-  async function submit(flow?: Flow) {
+  async function submit(flow?: Flow | 'voice') {
     if (
       disabled ||
       inFlight.current ||
@@ -178,7 +178,7 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
     let prompt = text
     let created: string | null = null
     try {
-      if (flow !== undefined) {
+      if (flow !== undefined && flow !== 'voice') {
         const { projects, workspacesByProject } = useProjects.getState()
         const workspace = Object.values(workspacesByProject)
           .flat()
@@ -193,6 +193,22 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
       }
       const session = await create(workspaceId, backend, model, effort)
       created = session.id
+      if (flow === 'voice') {
+        const ui = useUi.getState()
+        ui.saveComposeDraft(session.id, text)
+        for (const path of attachments) ui.addAttachment(session.id, path)
+        ui.saveComposeDraft(draftKey, '')
+        ui.clearAttachments(draftKey)
+        if (
+          ui.route.name === 'workspace' &&
+          ui.route.workspaceId === workspaceId &&
+          useSessions.getState().activeSessionByWorkspace[workspaceId] === session.id
+        ) {
+          if (text !== '') ui.setDraft(text)
+          ui.setVoiceMode(true)
+        }
+        return
+      }
       // A flow spends its generated prompt; keep any separately typed draft for later.
       if (flow === undefined) useUi.getState().saveComposeDraft(draftKey, '')
       useUi.getState().clearAttachments(draftKey)
@@ -211,6 +227,16 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
       setPending(null)
     }
   }
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.code !== 'KeyV' || !event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey) return
+      event.preventDefault()
+      if (!event.repeat) void submit('voice')
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
 
   return (
     <div className="composer composer-start" {...drop.handlers} data-dropping={drop.dragging}>
@@ -260,7 +286,9 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
             ? 'Collecting current changes…'
             : pending === 'fix'
               ? 'Collecting current changes and diagnostics…'
-              : 'Ask an agent below. File paths in replies open in the viewer.'}
+              : pending === 'voice'
+                ? 'Starting voice mode…'
+                : 'Ask an agent below. File paths in replies open in the viewer.'}
         </div>
       </div>
       <div className="composer composer-start-input">
@@ -295,6 +323,17 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
             />
             <span className="grow" />
             <AttachPicker workspaceId={workspaceId} sessionId={draftKey} disabled={disabled || busy} />
+            <button
+              type="button"
+              className="composer-icon voice-mode-btn"
+              title="Voice mode"
+              aria-label="Voice mode"
+              aria-busy={pending === 'voice'}
+              disabled={disabled || busy || model === ''}
+              onClick={() => void submit('voice')}
+            >
+              <HeadphonesIcon />
+            </button>
             <button
               className="send-btn"
               onClick={() => void submit()}
@@ -383,7 +422,7 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
     setTyping(false)
   }, [voiceMode, setHandsFree, setInterruptible])
 
-  // ⌘⇧V toggles voice mode; only a session composer has a conversation to talk to.
+  // ⌘⇧V toggles voice mode for an existing conversation.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.code !== 'KeyV' || !e.metaKey || !e.shiftKey || e.ctrlKey || e.altKey) return
@@ -395,10 +434,9 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  // Voice-mode keys outside text fields: hold Space to talk; any other printable key reveals
-  // the text box focused in time for that keystroke to land in it.
+  // Hold Space in an empty message field or on the voice-mode background to talk.
+  // Other printable keys on that background reveal and focus the text box in time to type.
   useEffect(() => {
-    if (!voiceMode) return
     let holdingSpace = false
     const interactive = (target: EventTarget | null) =>
       target instanceof HTMLElement &&
@@ -407,15 +445,16 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
           'button, input, textarea, select, a, summary, [role="button"], [role="menuitem"], [role="radio"], [role="checkbox"], [role="tab"], .xterm'
         ) !== null)
     const down = (e: KeyboardEvent) => {
-      if (disabled || e.defaultPrevented || interactive(e.target) || e.metaKey || e.ctrlKey || e.altKey)
-        return
-      if (e.code === 'Space') {
+      if (disabled || e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return
+      const emptyComposer = e.target === ref.current && ref.current?.value === ''
+      const voiceBackground = voiceMode && !interactive(e.target)
+      if (e.code === 'Space' && !e.shiftKey && (emptyComposer || voiceBackground)) {
         e.preventDefault()
         if (!e.repeat) {
           holdingSpace = true
           void press()
         }
-      } else if (e.key.length === 1) {
+      } else if (voiceBackground && e.key.length === 1) {
         flushSync(() => setTyping(true))
         ref.current?.focus()
       }
