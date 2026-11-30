@@ -154,14 +154,29 @@ const api: LoomApi = {
     list: (workspaceId, parentSessionId) =>
       invoke('sessions:list', { workspaceId, ...(parentSessionId ? { parentSessionId } : {}) }),
     create: (input) => invoke('sessions:create', input),
-    send: (sessionId, text, attachments) =>
-      invoke('sessions:send', { sessionId, text, attachments: attachments ?? [] }),
-    steer: (sessionId, text, attachments) =>
-      invoke('sessions:steer', { sessionId, text, attachments: attachments ?? [] }),
+    send: (sessionId, text, attachments, presentation) =>
+      invoke('sessions:send', {
+        sessionId,
+        text,
+        attachments: attachments ?? [],
+        ...(presentation === undefined ? {} : { presentation })
+      }),
+    steer: (sessionId, text, attachments, presentation) =>
+      invoke('sessions:steer', {
+        sessionId,
+        text,
+        attachments: attachments ?? [],
+        ...(presentation === undefined ? {} : { presentation })
+      }),
     steerQueued: (sessionId, messageId) => invoke('sessions:steerQueued', { sessionId, messageId }),
     answerQuestion: (sessionId, answer) => invoke('sessions:answerQuestion', { sessionId, answer }),
-    sendNow: (sessionId, text, attachments) =>
-      invoke('sessions:sendNow', { sessionId, text, attachments: attachments ?? [] }),
+    sendNow: (sessionId, text, attachments, presentation) =>
+      invoke('sessions:sendNow', {
+        sessionId,
+        text,
+        attachments: attachments ?? [],
+        ...(presentation === undefined ? {} : { presentation })
+      }),
     cancel: (sessionId) => invoke('sessions:cancel', { sessionId }),
     events: (sessionId) => invoke('sessions:events', { sessionId }),
     eventsAfter: (sessionId, afterSeq) => invoke('sessions:eventsAfter', { sessionId, afterSeq }),

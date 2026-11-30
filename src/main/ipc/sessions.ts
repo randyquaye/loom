@@ -30,16 +30,46 @@ export function registerSessionsIpc(deps: IpcDeps): void {
     listSessions(deps.db, workspaceId, parentSessionId)
   )
   handle('sessions:create', (input) => createSession(deps.db, input))
-  handle('sessions:send', ({ sessionId, text, attachments }) =>
-    sendTurn(deps.db, sessionId, text, attachments, [deps.dataRoot])
+  handle('sessions:send', ({ sessionId, text, attachments, presentation }) =>
+    sendTurn(
+      deps.db,
+      sessionId,
+      text,
+      attachments,
+      [deps.dataRoot],
+      undefined,
+      undefined,
+      undefined,
+      presentation
+    )
   )
-  handle('sessions:steer', ({ sessionId, text, attachments }) =>
-    steerTurn(deps.db, sessionId, text, attachments, [deps.dataRoot])
+  handle('sessions:steer', ({ sessionId, text, attachments, presentation }) =>
+    steerTurn(
+      deps.db,
+      sessionId,
+      text,
+      attachments,
+      [deps.dataRoot],
+      undefined,
+      undefined,
+      undefined,
+      presentation
+    )
   )
   handle('sessions:steerQueued', ({ sessionId, messageId }) => steerQueued(deps.db, sessionId, messageId))
   handle('sessions:answerQuestion', ({ sessionId, answer }) => answerQuestion(deps.db, sessionId, answer))
-  handle('sessions:sendNow', ({ sessionId, text, attachments }) =>
-    sendNow(deps.db, sessionId, text, attachments, [deps.dataRoot])
+  handle('sessions:sendNow', ({ sessionId, text, attachments, presentation }) =>
+    sendNow(
+      deps.db,
+      sessionId,
+      text,
+      attachments,
+      [deps.dataRoot],
+      undefined,
+      undefined,
+      undefined,
+      presentation
+    )
   )
   handle('sessions:cancel', ({ sessionId }) => cancelTurn(deps.db, sessionId))
   handle('sessions:events', ({ sessionId }) => sessionEvents(deps.db, sessionId))

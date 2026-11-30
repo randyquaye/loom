@@ -4,6 +4,7 @@ import { MAX_ATTACHMENTS, MAX_INSTANCE_INSTRUCTION_CHARS, MAX_PROJECT_INSTRUCTIO
 import { CLAUDE_MODES, CODEX_MODES, EFFORTS } from './models'
 import type { AgentModes, AuthStatus, BackendId, Effort, ModelDescriptor } from './models'
 import type { Notification } from './notifications'
+import { presentationContext, type PresentationContext } from './presentation'
 import type { DesktopUpdateStatus } from './desktop-updates'
 import type { OrgAdminEvent, OrgInvite, OrgMember, OrgOverview, OrgRole } from './org'
 import type { CloudSignInMode } from './managed-cloud'
@@ -401,6 +402,13 @@ export interface SessionForkInput {
   sourceSessionId: string
 }
 
+export interface SessionPromptInput {
+  sessionId: string
+  text: string
+  attachments: string[]
+  presentation?: PresentationContext | undefined
+}
+
 /**
  * Single source of truth for request/response IPC. Main registers handlers for
  * these channels; preload exposes typed wrappers; renderer never sees raw ipc.
@@ -491,11 +499,11 @@ export interface IpcContract {
   'sessions:unread': { in: void; out: Record<string, SessionUnread> }
   'sessions:markRead': { in: { sessionId: string; seq: number }; out: void }
   'sessions:create': { in: SessionCreateInput; out: SessionRow }
-  'sessions:send': { in: { sessionId: string; text: string; attachments: string[] }; out: void }
-  'sessions:steer': { in: { sessionId: string; text: string; attachments: string[] }; out: void }
+  'sessions:send': { in: SessionPromptInput; out: void }
+  'sessions:steer': { in: SessionPromptInput; out: void }
   'sessions:steerQueued': { in: { sessionId: string; messageId: string }; out: QueuedMessage[] }
   'sessions:answerQuestion': { in: { sessionId: string; answer: QuestionAnswer }; out: void }
-  'sessions:sendNow': { in: { sessionId: string; text: string; attachments: string[] }; out: void }
+  'sessions:sendNow': { in: SessionPromptInput; out: void }
   'sessions:cancel': { in: { sessionId: string }; out: void }
   'sessions:events': { in: { sessionId: string }; out: AgentEvent[] }
   'sessions:eventsAfter': { in: { sessionId: string; afterSeq: number }; out: SequencedEvent[] }
@@ -627,7 +635,12 @@ export interface IpcContract {
 const id = z.string().min(1).max(64)
 const attachPaths = z.array(z.string().min(1).max(4096)).max(MAX_ATTACHMENTS).default([])
 const promptInput = z
-  .object({ sessionId: id, text: z.string().max(200000), attachments: attachPaths })
+  .object({
+    sessionId: id,
+    text: z.string().max(200000),
+    attachments: attachPaths,
+    presentation: presentationContext.optional()
+  })
   .refine(
     (input) => input.text.trim().length > 0 || input.attachments.length > 0,
     'Add a message or an attachment'
@@ -1085,11 +1098,26 @@ export interface LoomApi {
     markRead(sessionId: string, seq: number): Promise<void>
     list(workspaceId: string, parentSessionId?: string): Promise<SessionRow[]>
     create(input: SessionCreateInput): Promise<SessionRow>
-    send(sessionId: string, text: string, attachments?: string[]): Promise<void>
-    steer(sessionId: string, text: string, attachments?: string[]): Promise<void>
+    send(
+      sessionId: string,
+      text: string,
+      attachments?: string[],
+      presentation?: PresentationContext
+    ): Promise<void>
+    steer(
+      sessionId: string,
+      text: string,
+      attachments?: string[],
+      presentation?: PresentationContext
+    ): Promise<void>
     steerQueued(sessionId: string, messageId: string): Promise<QueuedMessage[]>
     answerQuestion(sessionId: string, answer: QuestionAnswer): Promise<void>
-    sendNow(sessionId: string, text: string, attachments?: string[]): Promise<void>
+    sendNow(
+      sessionId: string,
+      text: string,
+      attachments?: string[],
+      presentation?: PresentationContext
+    ): Promise<void>
     cancel(sessionId: string): Promise<void>
     events(sessionId: string): Promise<AgentEvent[]>
     /** A tab's events numbered above `afterSeq`; 0 asks for all of them. */

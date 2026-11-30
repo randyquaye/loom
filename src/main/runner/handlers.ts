@@ -478,10 +478,20 @@ export function registerRunnerHandlers(deps: IpcDeps, options: RunnerHandlerOpti
     'sessions:sendNow': sendNow
   } as const
   for (const channel of Object.keys(messages) as Array<keyof typeof messages>) {
-    handleRunner(channel, ({ sessionId, text, attachments, messageId }, caller) => {
+    handleRunner(channel, ({ sessionId, text, attachments, messageId, presentation }, caller) => {
       assertWorkspaceRelative(attachments)
       return once(messageId, () =>
-        messages[channel](db, sessionId, text, attachments, [], messageId, signedIn(caller).userId)
+        messages[channel](
+          db,
+          sessionId,
+          text,
+          attachments,
+          [],
+          messageId,
+          signedIn(caller).userId,
+          undefined,
+          presentation
+        )
       )
     })
   }

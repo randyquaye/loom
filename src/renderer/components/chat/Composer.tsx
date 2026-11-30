@@ -20,6 +20,7 @@ import {
   useSpeechStatus
 } from '../../audio/speechController'
 import { talkHandoff, utteranceOf } from '../../../shared/stt'
+import type { PresentationContext } from '../../../shared/presentation'
 import { useToasts } from '../ui/Toast'
 import { WeaveMark } from '../ui/WeaveMark'
 import { AttachChips, AttachPicker } from './Attachments'
@@ -62,6 +63,11 @@ function ComposerBox({ disabled, children }: { disabled: boolean; children: Reac
 }
 
 type Flow = 'review' | 'fix'
+
+function capturePresentation(inputOrigin: PresentationContext['inputOrigin']): PresentationContext {
+  const { voiceMode, voiceEnabled } = useUi.getState()
+  return { voiceMode, spokenReplies: voiceEnabled, inputOrigin }
+}
 
 async function flowContext(workspaceId: string, flow: Flow): Promise<string> {
   // Refresh even when Changes has a cache: a flow must use the current worktree.
@@ -173,6 +179,7 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
       (flow === undefined && text.trim() === '' && attachments.length === 0)
     )
       return
+    const presentation = capturePresentation('typed')
     inFlight.current = true
     setPending(flow ?? 'message')
     let prompt = text
@@ -196,7 +203,7 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
       // A flow spends its generated prompt; keep any separately typed draft for later.
       if (flow === undefined) useUi.getState().saveComposeDraft(draftKey, '')
       useUi.getState().clearAttachments(draftKey)
-      await window.loom.sessions.send(session.id, prompt, attachments)
+      await window.loom.sessions.send(session.id, prompt, attachments, presentation)
     } catch (err) {
       if (created === null) {
         push(`Could not start session: ${String(err)}`, 'err')
@@ -527,13 +534,15 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
     const prompt = useUi.getState().draftBySession[sessionId] ?? text
     const attachments = useUi.getState().attachmentsBySession[sessionId] ?? []
     if (disabled || (prompt.trim() === '' && attachments.length === 0)) return
+    const presentation = capturePresentation('typed')
     setText('')
     useUi.getState().clearAttachments(sessionId)
     try {
       // The store's send/sendNow take no attachments; call the bridge directly.
-      if (mode === 'steer') await window.loom.sessions.steer(sessionId, prompt, attachments)
-      else if (mode === 'interrupt') await window.loom.sessions.sendNow(sessionId, prompt, attachments)
-      else await window.loom.sessions.send(sessionId, prompt, attachments)
+      if (mode === 'steer') await window.loom.sessions.steer(sessionId, prompt, attachments, presentation)
+      else if (mode === 'interrupt')
+        await window.loom.sessions.sendNow(sessionId, prompt, attachments, presentation)
+      else await window.loom.sessions.send(sessionId, prompt, attachments, presentation)
     } catch (err) {
       push(sendFailure(err), 'err')
       const currentDraft = useUi.getState().draftBySession[sessionId] ?? ''
@@ -551,9 +560,10 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
 
   async function sendSpoken(utterance: string) {
     if (disabled || utterance.trim() === '') return
+    const presentation = capturePresentation('speech')
     receiveVoiceInput(utterance)
     try {
-      await window.loom.sessions.send(sessionId, utterance, [])
+      await window.loom.sessions.send(sessionId, utterance, [], presentation)
     } catch (err) {
       push(sendFailure(err), 'err')
     }
