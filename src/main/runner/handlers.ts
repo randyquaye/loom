@@ -317,7 +317,7 @@ export function registerRunnerHandlers(deps: IpcDeps, options: RunnerHandlerOpti
       })
   })
   // Every workspace made here is stamped: with what its owner chose, or with the defaults.
-  handle('workspaces:add', ({ projectId, name, baseRef, modes }, caller) => {
+  handle('workspaces:add', ({ projectId, name, baseRef, modes, coordinatorSessions }, caller) => {
     const userId = signedIn(caller).userId
     const create = () =>
       createWorkspace({
@@ -328,6 +328,7 @@ export function registerRunnerHandlers(deps: IpcDeps, options: RunnerHandlerOpti
         baseRef,
         ownerId: userId,
         modes: modes ?? DEFAULT_AGENT_MODES,
+        coordinatorSessions,
         ...options.placement
       })
     return options.admission === undefined ? create() : options.admission.create(userId, create)

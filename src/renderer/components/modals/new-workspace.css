@@ -83,6 +83,18 @@
   color: var(--text-faint);
 }
 
+.nw-coordinator {
+  flex: none;
+}
+
+.nw-coordinator[aria-checked='true'] {
+  background: var(--surface-1);
+}
+
+.nw-coordinator[aria-checked='true'] .model-pill-effort {
+  color: var(--accent-1);
+}
+
 .nw-modal .modal-foot {
   align-items: center;
 }

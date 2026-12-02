@@ -2,7 +2,9 @@ import WebSocket from 'ws'
 import type { Agent } from 'node:https'
 import type { RunnerTransport } from './transport'
 import { HostProofError } from './host-proof'
+import type { IpcContract } from '../../shared/ipc-contract'
 import {
+  COORDINATOR_SESSIONS_CAPABILITY,
   RUNNER_CAPABILITIES,
   RUNNER_CAPABILITIES_HEADER,
   supportsBots,
@@ -120,6 +122,15 @@ export function connectRunner(options: RunnerClientOptions): RunnerClient {
     if (call.frame.channel.startsWith('bots:') && !supportsBots(capabilities)) {
       pending.delete(call.frame.id)
       call.reject(new Error('This runner does not support bots. Ask your operator to update it.'))
+      return
+    }
+    if (
+      call.frame.channel === 'workspaces:add' &&
+      (call.frame.input as IpcContract['workspaces:add']['in'] | undefined)?.coordinatorSessions === true &&
+      !capabilities.includes(COORDINATOR_SESSIONS_CAPABILITY)
+    ) {
+      pending.delete(call.frame.id)
+      call.reject(new Error('Update the cloud runner to use coordinator sessions.'))
       return
     }
     call.sent = true

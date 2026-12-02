@@ -23,10 +23,11 @@ export interface DbWorkspaceRow {
   checkout: string
   runtime: string
   owner_id: string | null
+  coordinator_sessions: number
 }
 
 const COLUMNS =
-  'id, project_id, name, branch, worktree_path, created_at, archived, state, port, initialization_files_copied, initialization_log_path, setup_log_path, checkout, runtime, owner_id'
+  'id, project_id, name, branch, worktree_path, created_at, archived, state, port, initialization_files_copied, initialization_log_path, setup_log_path, checkout, runtime, owner_id, coordinator_sessions'
 
 export function toWorkspaceRow(row: DbWorkspaceRow): WorkspaceRow {
   return {
@@ -43,7 +44,8 @@ export function toWorkspaceRow(row: DbWorkspaceRow): WorkspaceRow {
     setupLogPath: row.setup_log_path,
     checkout: row.checkout as WorkspaceCheckout,
     runtime: row.runtime as WorkspaceRuntimeKind,
-    ownerId: row.owner_id
+    ownerId: row.owner_id,
+    coordinatorSessions: row.coordinator_sessions === 1
   }
 }
 
@@ -95,8 +97,9 @@ export function insertWorkspace(
   db.prepare(
     `INSERT INTO workspaces
      (id, project_id, name, branch, worktree_path, created_at, archived, state, port,
-      initialization_files_copied, setup_log_path, checkout, runtime, owner_id, claude_mode, codex_mode)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      initialization_files_copied, setup_log_path, checkout, runtime, owner_id, claude_mode, codex_mode,
+      coordinator_sessions)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     workspace.id,
     workspace.projectId,
@@ -113,7 +116,8 @@ export function insertWorkspace(
     workspace.runtime,
     workspace.ownerId,
     modes?.claude ?? null,
-    modes?.codex ?? null
+    modes?.codex ?? null,
+    workspace.coordinatorSessions ? 1 : 0
   )
 }
 

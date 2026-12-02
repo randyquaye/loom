@@ -30,6 +30,7 @@ import { refreshBaseRef, resolveBaseRef } from '../git/baseref'
 import { envOverlay } from '../env/vars'
 import { git } from '../git/run'
 import { allocateSlug, slugify } from '../git/slug'
+import { destroyTerminalsForCwd } from '../pty'
 import { discardRuntime, loginEnvironment, removeRuntimeStorage, runtimeFor } from '../runtime'
 import { botWorkspaceProfileFolders } from '../subscriptions/profiles'
 import {
@@ -152,6 +153,7 @@ export interface CreateWorkspaceInput {
   ownerId?: string | null
   /** The permission modes a runner stamps on the workspace; this Mac stamps none. */
   modes?: AgentModes | null
+  coordinatorSessions?: boolean | undefined
 }
 
 export interface RemoveWorkspaceInput {
@@ -281,7 +283,8 @@ export async function createWorkspace({
   checkout = 'worktree',
   runtime = 'machine',
   ownerId = null,
-  modes = null
+  modes = null,
+  coordinatorSessions = false
 }: CreateWorkspaceInput): Promise<WorkspaceRow> {
   const project = getProjectOrThrow(db, projectId)
   assertValidWorkspaceName(name)
@@ -312,7 +315,8 @@ export async function createWorkspace({
     setupLogPath: null,
     checkout,
     runtime,
-    ownerId
+    ownerId,
+    coordinatorSessions
   }
   try {
     // Count and insert atomically so two concurrent creates cannot both pass
@@ -492,6 +496,7 @@ export async function removeWorkspace({
   dataRoot
 }: RemoveWorkspaceInput): Promise<void> {
   removalSink?.(workspace.id)
+  destroyTerminalsForCwd(workspace.worktreePath)
   const profileFolders = botWorkspaceProfileFolders(db, workspace, dataRoot)
   // The container goes first: its processes still hold files in the folder being deleted.
   await discardRuntime(workspace)

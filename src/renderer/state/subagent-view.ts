@@ -3,7 +3,7 @@ import { useSessions } from './sessions'
 import { useUi } from './ui'
 
 /** Derived layout only: automatic hiding never changes the user's saved panel preference. */
-export function useSubagentView() {
+export function useSubagentView(withLeft: boolean) {
   const route = useUi((s) => s.route)
   const pane = useUi((s) => s.workspacePane)
   const workspaceId = route.name === 'workspace' ? route.workspaceId : ''
@@ -14,7 +14,11 @@ export function useSubagentView() {
       : undefined
   )
   const autoHideRight = usePanels((s) =>
-    inspectorHidesRight({ ...s, inspectorParentId: child && pane === 'chat' ? (parentId ?? null) : null })
+    inspectorHidesRight({
+      ...s,
+      withLeft,
+      inspectorParentId: child && pane === 'chat' ? (parentId ?? null) : null
+    })
   )
   return { child, parentId, autoHideRight }
 }

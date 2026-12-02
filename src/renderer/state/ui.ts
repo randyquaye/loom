@@ -54,6 +54,7 @@ export interface HomeWorkspaceDraft {
   projectId: string | null
   baseRef: string | null
   wantsCloud: boolean
+  coordinatorSessions?: boolean
   prompt: string
   picked: { backend: BackendId; model: string; effort: Effort } | null
 }
