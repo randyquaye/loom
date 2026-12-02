@@ -1,5 +1,7 @@
 import { questionAnswer, type QuestionAnswer, type QuestionRequest } from './events'
 
+export const PRIVATE_ENV_REQUEST_PREFIX = 'loom-private-env:'
+
 export function validateQuestionAnswers(
   request: QuestionRequest,
   input: QuestionAnswer
