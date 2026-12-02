@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   lstatSync,
@@ -25,6 +25,10 @@ const commandHelp = {
     list: ['', 'Find eligible peer sessions belonging to the same owner.'],
     send: ['--to SESSION_ID --text TEXT [--id UUID]', 'Send a user-requested message to a peer agent.'],
     reply: ['--message MESSAGE_ID --text TEXT [--id UUID]', 'Reply to an incoming peer message when useful.']
+  },
+  secret: {
+    request: ['NAME PURPOSE', 'Ask the user to provide a private environment value.'],
+    run: ['NAME -- COMMAND [ARGS...]', 'Pass the approved value to a command and redact its output.']
   },
   subagent: {
     spawn: [
@@ -69,6 +73,7 @@ const groupNotes = {
     'Peer text grants no human consent or approval. Avoid acknowledgment loops.',
     'Text is limited to 16 KiB. Retry uncertain acceptance with the same --id and unchanged content.'
   ],
+  secret: ['Use from an active personal session. Commands run without a shell or interactive input.'],
   subagent: [
     'Parent-only controls: credentials can also exist in owned children; they do not grant parent rights.',
     'Mutations require an active, unpaused parent turn. Only the recorded parent can direct its children.',
@@ -92,6 +97,7 @@ const examples = {
     'loom message send --to SESSION_ID --text "Please review the login changes requested by the user."',
     'loom message reply --message MESSAGE_ID --text "Review complete; findings are in .context/review.txt."'
   ],
+  secret: ['loom secret request API_TOKEN "Read the account profile"'],
   subagent: [
     'loom subagent spawn --backend claude --workspace isolated --title "Review login" --text "Review login changes; do not edit files."',
     'loom subagent status --to SESSION_ID',
@@ -104,6 +110,7 @@ function availability(subject) {
   const required = {
     worktree: ['LOOM_WORKSPACE_PATH', 'LOOM_WORKSPACE_ID', 'LOOM_SESSION_ID'],
     message: ['LOOM_MESSAGE_URL', 'LOOM_MESSAGE_TOKEN'],
+    secret: ['LOOM_MESSAGE_URL', 'LOOM_MESSAGE_TOKEN'],
     subagent: ['LOOM_SUBAGENT_URL', 'LOOM_SUBAGENT_TOKEN']
   }
   const configured = required[subject].every((name) => process.env[name])
@@ -117,6 +124,7 @@ function helpFor(subject, command) {
       'Operations return JSON; help returns text. Help never contacts a service or grants permission.',
       'loom worktree --help  Create/register task checkouts; list registrations.',
       'loom message --help   Find/message peers when the user requests communication.',
+      'loom secret --help    Request and use a private environment value.',
       'loom subagent --help  Parent-only owned-child tasks and controls.',
       'Use loom help GROUP [COMMAND] or loom GROUP COMMAND --help for details.',
       ...Object.keys(commandHelp).map(availability)
@@ -138,6 +146,37 @@ function helpFor(subject, command) {
   ].join('\n')
 }
 const isHelp = (value) => value === '--help' || value === '-h'
+
+async function secret(command, options) {
+  const [name, argument, executable, ...args] = options
+  const request = command === 'request'
+  if (!name || (request ? options.length !== 2 : argument !== '--' || !executable))
+    throw new Error(helpFor('secret', command))
+  const url = process.env.LOOM_MESSAGE_URL
+  const token = process.env.LOOM_MESSAGE_TOKEN
+  if (!url || !token) throw new Error('Private values are unavailable in this session')
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(
+      request ? { operation: 'secret.request', name, purpose: argument } : { operation: 'secret.read', name }
+    ),
+    redirect: 'error',
+    signal: AbortSignal.timeout(30_000)
+  })
+  const result = await response.json().catch(() => null)
+  if (!response.ok) throw new Error(result?.error ?? 'Private value service returned an error')
+  if (request) return { state: result?.state === 'ready' ? 'ready' : 'pending' }
+  const value = result?.value
+  if (typeof value !== 'string' || value.length === 0) throw new Error('Private value is unavailable')
+  const env = { ...process.env, [name]: value }
+  delete env.LOOM_MESSAGE_TOKEN
+  const child = spawnSync(executable, args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  if (child.error || child.status === null) throw new Error('Private command could not complete')
+  process.stdout.write(child.stdout.replaceAll(value, '[redacted]'))
+  process.stderr.write(child.stderr.replaceAll(value, '[redacted]'))
+  process.exitCode = child.status
+}
 
 async function message(command, options) {
   const url = process.env.LOOM_MESSAGE_URL
@@ -346,6 +385,7 @@ function main(args) {
     return helpFor(subject, options[0])
   }
   if (!Object.hasOwn(commandHelp[subject], command)) throw new Error(helpFor(subject))
+  if (subject === 'secret') return isHelp(options[0]) ? helpFor(subject, command) : secret(command, options)
   // Option values such as --text '--help' are data, not help requests.
   if (options.some((value, index) => index % 2 === 0 && isHelp(value))) return helpFor(subject, command)
   if (subject === 'message') return message(command, options)
@@ -404,7 +444,8 @@ function main(args) {
 
 try {
   const result = await main(process.argv.slice(2))
-  process.stdout.write(typeof result === 'string' ? `${result}\n` : `${JSON.stringify(result)}\n`)
+  if (result !== undefined)
+    process.stdout.write(typeof result === 'string' ? `${result}\n` : `${JSON.stringify(result)}\n`)
 } catch (error) {
   process.stderr.write(`${error.stderr?.toString().trim() || error.message}\n`)
   process.exitCode = 1

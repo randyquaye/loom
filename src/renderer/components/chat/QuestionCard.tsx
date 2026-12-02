@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react'
 import type { QuestionRequest } from '../../../shared/events'
+import { PRIVATE_ENV_REQUEST_PREFIX } from '../../../shared/questions'
 import { useUi } from '../../state/ui'
 import { ErrorRow } from './MessageBlocks'
 import './questions.css'
@@ -20,7 +21,8 @@ export function QuestionCard({
   readOnly?: boolean
 }) {
   const draftKey = `${sessionId}:${request.requestId}`
-  const draft = useUi.getState().questionDrafts[draftKey]
+  const privateValue = request.requestId.startsWith(PRIVATE_ENV_REQUEST_PREFIX)
+  const draft = privateValue ? undefined : useUi.getState().questionDrafts[draftKey]
   // Option indexes as strings, per question; typed text is a separate answer source.
   const [selected, setSelected] = useState<Record<string, string[]>>(() => draft?.selected ?? {})
   const [text, setText] = useState<Record<string, string>>(() => draft?.text ?? {})
@@ -42,7 +44,8 @@ export function QuestionCard({
   function save(nextSelected: Record<string, string[]>, nextText: Record<string, string>): void {
     setSelected(nextSelected)
     setText(nextText)
-    useUi.getState().saveQuestionDraft(draftKey, { selected: nextSelected, text: nextText })
+    if (!privateValue)
+      useUi.getState().saveQuestionDraft(draftKey, { selected: nextSelected, text: nextText })
   }
 
   // Single-select: a picked option and typed text are mutually exclusive answers.
@@ -63,6 +66,7 @@ export function QuestionCard({
   let submitLabel = 'Submit answer'
   if (request.purpose === 'approval') submitLabel = 'Submit approval'
   if (followUp) submitLabel = 'Send follow-up'
+  if (privateValue) submitLabel = 'Provide value'
   if (status === 'sending') submitLabel = 'Sending…'
   if (disabled) submitLabel = 'Closed'
   if (readOnly) submitLabel = 'View only'
@@ -75,7 +79,8 @@ export function QuestionCard({
     setError('')
     try {
       await window.loom.sessions.answerQuestion(sessionId, { requestId: request.requestId, answers })
-      useUi.getState().saveQuestionDraft(draftKey, null)
+      if (privateValue) setText({})
+      else useUi.getState().saveQuestionDraft(draftKey, null)
       setStatus('submitted')
     } catch (error) {
       setError(String(error))

@@ -9,7 +9,12 @@ import {
   type SessionMessageOrigin
 } from '../../shared/events'
 import { openTurn } from '../../shared/turn-state'
-import { questionAnswerText, validateQuestionAnswers, visibleQuestionAnswers } from '../../shared/questions'
+import {
+  PRIVATE_ENV_REQUEST_PREFIX,
+  questionAnswerText,
+  validateQuestionAnswers,
+  visibleQuestionAnswers
+} from '../../shared/questions'
 import {
   type QueuedMessage,
   type SessionActivity,
@@ -61,7 +66,8 @@ import { eventsToMarkdown } from '../export/markdown'
 import {
   prepareWorktreeTool,
   WORKTREE_TOOL_INSTRUCTIONS,
-  MESSAGE_TOOL_INSTRUCTIONS
+  MESSAGE_TOOL_INSTRUCTIONS,
+  PRIVATE_ENV_TOOL_INSTRUCTIONS
 } from '../workspace/worktree-tool'
 import type { SessionMessaging } from './messaging'
 import type { SessionSubagents } from './subagents'
@@ -388,7 +394,12 @@ function recordEvent(db: Database.Database, sessionId: string, event: AgentEvent
   return { sessionId, seq: seqRow.next, event: stamped, ...(unread === undefined ? {} : { unread }) }
 }
 
-function appendEvent(db: Database.Database, sessionId: string, event: AgentEvent, messageId?: string): void {
+export function appendEvent(
+  db: Database.Database,
+  sessionId: string,
+  event: AgentEvent,
+  messageId?: string
+): void {
   if (!databaseIsLive(db)) return
   const push = db.transaction(() => {
     const recorded = recordEvent(db, sessionId, event)
@@ -1312,6 +1323,11 @@ async function sendPreparedTurn(
       }
       // Owned subagents inherit the base snapshot. The coordinator role belongs to this session.
       systemPromptAppend += coordinatorInstructions
+      if (
+        env.LOOM_MESSAGE_TOKEN !== undefined &&
+        systemPromptAppend.length + PRIVATE_ENV_TOOL_INSTRUCTIONS.length + 2 <= MAX_SESSION_INSTRUCTION_CHARS
+      )
+        systemPromptAppend += `\n\n${PRIVATE_ENV_TOOL_INSTRUCTIONS}`
       if (row.instruction_snapshot !== null)
         db.prepare('UPDATE sessions SET runtime_instruction_snapshot=? WHERE id=?').run(
           systemPromptAppend,
@@ -1527,6 +1543,22 @@ export async function answerQuestion(
   actorId?: string
 ): Promise<void> {
   assertHumanSession(db, sessionId)
+  if (answer.requestId.startsWith(PRIVATE_ENV_REQUEST_PREFIX)) {
+    if (sessionMessaging === null) throw new Error('Private value request has expired')
+    assertSessionTurnAllowed(db, sessionId, actorId)
+    const name = sessionMessaging.answerPrivateValue(sessionId, answer)
+    sendDetached(
+      db,
+      sessionId,
+      {
+        text: `Loom: Private variable ${name} is ready. Use loom secret run.`,
+        images: [],
+        ...(actorId === undefined ? {} : { actorId })
+      },
+      'private-value.ready'
+    )
+    return
+  }
   if (await sessionSubagents?.answerFromParent(sessionId, answer)) return
   return answerSessionQuestion(db, sessionId, answer, actorId)
 }
