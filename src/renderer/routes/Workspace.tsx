@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { Composer } from '../components/chat/Composer'
 import { SubagentInspector } from '../components/chat/SubagentInspector'
 import { MessageList } from '../components/chat/MessageList'
@@ -6,6 +6,7 @@ import { SessionTabs } from '../components/chat/SessionTabs'
 import { FileTree } from '../components/explorer/FileTree'
 import { PrStatus } from '../components/integrations/PrStatus'
 import { XtermPane } from '../components/terminal/XtermPane'
+import type { WorkspaceTerminalTargets } from '../components/terminal/WorkspaceTerminals'
 import { Splitter } from '../components/ui/Splitter'
 import { useToasts } from '../components/ui/Toast'
 import { ViewerHost } from '../components/viewer/ViewerHost'
@@ -39,7 +40,17 @@ const RUN_DISABLED_TITLES: Record<Exclude<WorkspaceState, 'ready'>, string> = {
   error: 'Workspace setup failed — see the setup log before running actions'
 }
 
-export function Workspace({ workspaceId }: { workspaceId: string }) {
+export function Workspace({
+  workspaceId,
+  sidebarHidden,
+  onToggleSidebar,
+  setTerminalTargets
+}: {
+  workspaceId: string
+  sidebarHidden: boolean
+  onToggleSidebar(): void
+  setTerminalTargets(targets: WorkspaceTerminalTargets | null): void
+}) {
   const workspace = useProjects((s) =>
     Object.values(s.workspacesByProject)
       .flat()
@@ -53,7 +64,7 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
     s.sessionsByWorkspace[workspaceId]?.find((row) => row.id === activeId)
   )
   const sessionReadOnly = readOnly || !!activeSession?.parentSessionId
-  const { child, autoHideRight } = useSubagentView()
+  const { child, autoHideRight } = useSubagentView(!sidebarHidden)
   const unreadSeq = useSessions((s) => (activeId ? (s.unreadBySession[activeId]?.seq ?? 0) : 0))
   const transcriptLoaded = useSessions((s) => !!activeId && s.eventsBySession[activeId] !== undefined)
   const markRead = useSessions((s) => s.markRead)
@@ -70,9 +81,7 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
   const rightW = usePanels((s) => s.rightW)
   const maxRight = usePanels(rightMax)
   const setRightW = usePanels((s) => s.setRightW)
-  const leftHidden = usePanels((s) => s.leftHidden)
   const rightHidden = usePanels((s) => s.rightHidden)
-  const setLeftHidden = usePanels((s) => s.setLeftHidden)
   const setRightHidden = usePanels((s) => s.setRightHidden)
   const push = useToasts((s) => s.push)
   const commitPanels = usePanels((s) => s.commit)
@@ -80,6 +89,7 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
   const setPane = (workspacePane: 'chat' | 'viewer' | 'terminal') => useUi.setState({ workspacePane })
   const [terminalTabs, setTerminalTabs] = useState<HTMLDivElement | null>(null)
   const [terminalBody, setTerminalBody] = useState<HTMLDivElement | null>(null)
+  const [terminalDock, setTerminalDock] = useState<HTMLElement | null>(null)
   const [scripts, setScripts] = useState<{
     workspaceId: string
     actions: RepoScriptsInfo['actions']
@@ -97,6 +107,18 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
   const projectId = workspace?.projectId
   const botId = workspace?.bot?.id
   const botSetupState = botWorkspace ? workspaceState : undefined
+  const cloud = workspace?.cloud === true
+
+  useLayoutEffect(() => {
+    if (!ready || readOnly || cloud || terminalDock === null) return
+    setTerminalTargets({
+      workspaceId,
+      dock: terminalDock,
+      centerTabs: terminalTabs,
+      centerBody: terminalBody
+    })
+    return () => setTerminalTargets(null)
+  }, [workspaceId, ready, readOnly, cloud, terminalDock, terminalTabs, terminalBody, setTerminalTargets])
 
   useEffect(() => {
     let active = true
@@ -192,10 +214,10 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
           <button
             type="button"
             className="icon-btn workspace-pane-toggle"
-            aria-pressed={leftHidden}
-            title={leftHidden ? 'Show sidebar' : 'Hide sidebar'}
-            aria-label={leftHidden ? 'Show sidebar' : 'Hide sidebar'}
-            onClick={() => setLeftHidden(!leftHidden)}
+            aria-pressed={sidebarHidden}
+            title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
+            aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
+            onClick={onToggleSidebar}
           >
             ◧
           </button>
@@ -372,12 +394,18 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
         onChange={setRightW}
         onCommit={commitPanels}
       />
-      <section className="rightpane glass">
+      <section ref={setTerminalDock} className="rightpane glass">
         {filesReady && (
           <>
             <FileTree workspaceId={workspaceId} />
-            {ready && !readOnly && (
-              <XtermPane workspaceId={workspaceId} centerTabs={terminalTabs} centerBody={terminalBody} />
+            {cloud && ready && !readOnly && (
+              <XtermPane
+                cloud
+                workspaceId={workspaceId}
+                dock={terminalDock}
+                centerTabs={terminalTabs}
+                centerBody={terminalBody}
+              />
             )}
           </>
         )}

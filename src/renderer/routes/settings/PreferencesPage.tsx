@@ -20,6 +20,10 @@ export function PreferencesPage() {
   const setEnabled = usePreferences((s) => s.setCompletionSoundEnabled)
   const steerByDefault = usePreferences((s) => s.steerByDefault)
   const setSteerByDefault = usePreferences((s) => s.setSteerByDefault)
+  const coordinatorSessionsByDefault = usePreferences((s) => s.coordinatorSessionsByDefault)
+  const setCoordinatorSessionsByDefault = usePreferences((s) => s.setCoordinatorSessionsByDefault)
+  const autoHideSidebar = usePreferences((s) => s.autoHideSidebar)
+  const setAutoHideSidebar = usePreferences((s) => s.setAutoHideSidebar)
   const agentModes = usePreferences((s) => s.agentModes)
   const setClaudeMode = usePreferences((s) => s.setClaudeMode)
   const setCodexMode = usePreferences((s) => s.setCodexMode)
@@ -60,6 +64,44 @@ export function PreferencesPage() {
       </label>
       <p className="settings-note" id="steer-default-note">
         Send new messages to the running turn when steering is supported. Otherwise, queue them.
+      </p>
+      <label className="settings-row">
+        <span className="settings-provider">
+          <span className="settings-name">Coordinator sessions by default</span>
+        </span>
+        <span className="settings-state" aria-hidden="true">
+          {coordinatorSessionsByDefault ? 'On' : 'Off'}
+        </span>
+        <input
+          type="checkbox"
+          role="switch"
+          className="preferences-toggle"
+          aria-describedby="coordinator-default-note"
+          checked={coordinatorSessionsByDefault}
+          onChange={(event) => setCoordinatorSessionsByDefault(event.target.checked)}
+        />
+      </label>
+      <p className="settings-note" id="coordinator-default-note">
+        Sets the starting switch position when you create a workspace.
+      </p>
+      <label className="settings-row">
+        <span className="settings-provider">
+          <span className="settings-name">Auto-hide left sidebar</span>
+        </span>
+        <span className="settings-state" aria-hidden="true">
+          {autoHideSidebar ? 'On' : 'Off'}
+        </span>
+        <input
+          type="checkbox"
+          role="switch"
+          className="preferences-toggle"
+          aria-describedby="auto-hide-sidebar-note"
+          checked={autoHideSidebar}
+          onChange={(event) => setAutoHideSidebar(event.target.checked)}
+        />
+      </label>
+      <p className="settings-note" id="auto-hide-sidebar-note">
+        Reveal the sidebar by hovering at the left edge of a workspace.
       </p>
       <div className="settings-label">Cloud agent permissions</div>
       <div className="settings-row preferences-mode">

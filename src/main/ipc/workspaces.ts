@@ -24,10 +24,18 @@ export function registerWorkspacesIpc(
   handle('ports:unforward', cloudOnly)
   handle('workspaces:list', ({ projectId }) => listWorkspaces(deps.db, projectId))
 
-  handle('workspaces:add', ({ projectId, name, baseRef, cloud }) => {
+  handle('workspaces:add', ({ projectId, name, baseRef, cloud, coordinatorSessions }) => {
     // A cloud request is answered by the runner; one that reaches here has no runner to go to.
     if (cloud) throw new Error('No cloud runner is configured for this Loom')
-    return createWorkspace({ db: deps.db, dataRoot: deps.dataRoot, projectId, name, baseRef, ...placement })
+    return createWorkspace({
+      db: deps.db,
+      dataRoot: deps.dataRoot,
+      projectId,
+      name,
+      baseRef,
+      coordinatorSessions,
+      ...placement
+    })
   })
 
   handle('workspaces:remove', async ({ id }) => {

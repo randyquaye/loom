@@ -267,7 +267,8 @@ export function createCloudRoute(options: CloudRouteOptions): CloudRoute {
       projectId: await runnerProject(project),
       name: input.name,
       baseRef: input.baseRef,
-      modes: input.modes
+      modes: input.modes,
+      coordinatorSessions: input.coordinatorSessions
     })
     return asCloud(created, project.id)
   }

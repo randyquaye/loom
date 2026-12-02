@@ -2,6 +2,7 @@ import { LocationSwitcher } from '../ui/LocationSwitcher'
 import { useCallback, useRef, useState } from 'react'
 import { useCloud } from '../../state/cloud'
 import { initialChoice, useDefaults } from '../../state/defaults'
+import { usePreferences } from '../../state/preferences'
 import { useProjects } from '../../state/projects'
 import { useSessions } from '../../state/sessions'
 import { useUi, type HomeWorkspaceDraft } from '../../state/ui'
@@ -45,6 +46,7 @@ export function NewWorkspaceForm({
   const send = useSessions((s) => s.send)
   const modelsByBackend = useSessions((s) => s.modelsByBackend)
   const loadout = useDefaults((s) => s.loadout)
+  const coordinatorSessionsByDefault = usePreferences((s) => s.coordinatorSessionsByDefault)
   const push = useToasts((s) => s.push)
   const homeDraft = useUi((s) => s.homeWorkspaceDraft)
   const updateHomeDraft = useUi((s) => s.updateHomeWorkspaceDraft)
@@ -60,9 +62,11 @@ export function NewWorkspaceForm({
     projectId: selectedProjectId,
     baseRef,
     wantsCloud,
+    coordinatorSessions: coordinatorOverride,
     prompt,
     picked
   } = presentation === 'home' ? homeDraft : modalDraft
+  const coordinatorSessions = coordinatorOverride ?? coordinatorSessionsByDefault
 
   function updateDraft(patch: Partial<HomeWorkspaceDraft>) {
     if (presentation === 'home') updateHomeDraft(patch)
@@ -126,7 +130,7 @@ export function NewWorkspaceForm({
     )
     let workspaceId: string
     try {
-      workspaceId = (await addWorkspace(projectId, name, baseRef, inCloud)).id
+      workspaceId = (await addWorkspace(projectId, name, baseRef, inCloud, coordinatorSessions)).id
     } catch (err) {
       // Keep the modal and the prompt so the user can pick another project or retry (e.g. at the cap).
       push(`Could not create workspace: ${String(err)}`, 'err')
@@ -266,8 +270,22 @@ export function NewWorkspaceForm({
         effort={effort}
         onPick={(backend, model, effort) => updateDraft({ picked: { backend, model, effort } })}
       />
+      <button
+        type="button"
+        role="switch"
+        className="model-pill nw-coordinator"
+        aria-label="Coordinator sessions"
+        aria-checked={coordinatorSessions}
+        title="Keep track of decisions and delegate larger tasks to Loom subagents"
+        disabled={busy}
+        onClick={() => updateDraft({ coordinatorSessions: !coordinatorSessions })}
+      >
+        <span className="model-pill-name">Coordinator</span>
+        <span className="model-pill-effort" aria-hidden="true">
+          {coordinatorSessions ? 'On' : 'Off'}
+        </span>
+      </button>
       {presentation === 'modal' && <span className="spacer" />}
-      {project === null && <span className="nw-hint">Choose a project to create</span>}
       {wantsCloud && project !== null && !inCloud && (
         <span className="nw-hint">
           {!cloudReachable ? 'Reconnect Cloud to create here' : 'Choose a project with a Git remote'}
