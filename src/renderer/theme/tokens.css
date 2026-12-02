@@ -314,6 +314,14 @@ button:disabled {
   transition: none;
 }
 
+/* Widen the hover target below the toolbar so the pin button stays clickable. */
+.sidebar-slot[data-peek='true']::before {
+  content: '';
+  position: absolute;
+  inset: 48px auto 0 0;
+  width: 30px;
+}
+
 .sidebar-slot[data-peek='true'] > .sidebar {
   position: absolute;
   inset: 0 auto 0 0;
