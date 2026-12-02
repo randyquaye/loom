@@ -319,7 +319,7 @@ button:disabled {
   content: '';
   position: absolute;
   inset: 48px auto 0 0;
-  width: 30px;
+  width: 60px;
 }
 
 .sidebar-slot[data-peek='true'] > .sidebar {
