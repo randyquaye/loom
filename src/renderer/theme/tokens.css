@@ -304,24 +304,22 @@ button:disabled {
   min-width: 0;
 }
 
-/* The revealed sidebar floats over the grid. */
+/* The edge stays in the collapsed column. The revealed sidebar floats over the grid. */
 .app-shell > .sidebar-slot[data-peek='true'] {
   position: relative;
   z-index: 6;
-  width: 0;
+  width: var(--s-2);
   overflow: visible;
   visibility: visible;
   transition: none;
 }
 
-/* Place the hover target below the toolbar so the pin button stays clickable. */
+/* Widen the hover target below the toolbar so the pin button stays clickable. */
 .sidebar-slot[data-peek='true']::before {
   content: '';
   position: absolute;
-  top: 48px;
-  left: 0;
+  inset: 48px auto 0 0;
   width: 100px;
-  height: 100px;
 }
 
 .sidebar-slot[data-peek='true'] > .sidebar {
