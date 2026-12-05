@@ -54,7 +54,7 @@ test('capture website screenshots', async () => {
     await shot(win, 's02-m', crop(0, 0, 320, 4 / 5))
 
     // S03: the diff beside the Changes list, sidebar hidden so code lines fit.
-    await win.locator('.change-row', { hasText: 'src/search.ts' }).click()
+    await win.locator('.change-row[title="src/search.ts"]').click()
     await expect(win.locator('.viewer-host')).toBeVisible()
     await win.getByRole('button', { name: 'Hide sidebar' }).click()
     await blur(win)
