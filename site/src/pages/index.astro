@@ -33,20 +33,37 @@ import Base from '../layouts/Base.astro'
     <section class="chapter chapter--wide" aria-labelledby="ch-changes">
       <div class="chapter-copy">
         <p class="eyebrow">03</p>
-        <h2 id="ch-changes">See what changed.</h2>
-        <p class="lede">Read each change and browse the project files without leaving LoomBox.</p>
+        <h2 id="ch-changes">Review the pull request.<br />Then read the diff.</h2>
+        <p class="lede">
+          Open a workspace pull request in LoomBox. Read its description, issue comments, and checks
+          in Overview, then inspect its changed files in Diff.
+        </p>
       </div>
       <figure class="media">
         <picture class="shot">
-          <source media="(max-width: 720px)" srcset="/shots/s03-m.png" width="1408" height="1758" />
+          <source media="(max-width: 720px)" srcset="/shots/s03-pr-overview-m.png" width="1408" height="1754" />
           <img
-            src="/shots/s03.png"
+            src="/shots/s03-pr-overview.png"
             width="2816"
-            height="1758"
-            alt="A diff of src/search.ts adding a searchNotes function, beside the list of changed files."
+            height="1754"
+            loading="lazy"
+            alt="PR Overview in LoomBox with the description, issue comments, review request, and checks for a notes search change."
           />
         </picture>
-        <figcaption>One workspace's changes, ready to review.</figcaption>
+        <figcaption>Overview brings the description, issue comments, and review status together.</figcaption>
+      </figure>
+      <figure class="media">
+        <picture class="shot">
+          <source media="(max-width: 720px)" srcset="/shots/s03-pr-diff-m.png" width="1408" height="1754" />
+          <img
+            src="/shots/s03-pr-diff.png"
+            width="2816"
+            height="1754"
+            loading="lazy"
+            alt="PR Diff showing searchNotes changes with old and new line numbers, beside grouped PR files and their addition counts."
+          />
+        </picture>
+        <figcaption>Diff keeps the selected pull request’s files and line changes in view.</figcaption>
       </figure>
     </section>
 

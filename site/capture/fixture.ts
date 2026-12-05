@@ -292,3 +292,80 @@ export function buildFixture({ live = false } = {}): string {
   db.close()
   return PROFILE
 }
+
+/** Sanitized PR metadata used only by the website's real-renderer capture harness. */
+export function pullRequestFixture(): import('../../src/shared/ipc-contract').PullRequestReview {
+  const patch = execFileSync('git', ['diff', '--', 'src/search.ts'], {
+    cwd: path.join(DEMO_ROOT, 'workspaces', 'add-project-search'),
+    env: GIT_ENV,
+    encoding: 'utf8'
+  })
+  const hunk = patch.slice(patch.indexOf('@@'))
+  return {
+    number: 24,
+    title: 'Search notes by title and body',
+    headRefName: 'loombox/add-project-search',
+    baseRefName: 'main',
+    state: 'open',
+    isDraft: false,
+    url: 'https://github.com/loombox-demo/notes/pull/24',
+    author: 'alex',
+    updatedAt: Date.UTC(2026, 11, 5, 10),
+    repository: 'loombox-demo/notes',
+    body: [
+      '## Summary',
+      'Find notes by matching query words against their title and body.',
+      '',
+      '## Changes',
+      '- Rank results by the number of matching words.',
+      '- Keep the original order when scores are equal.',
+      '- Ignore case and return no results for an empty query.',
+      '',
+      '## Validation',
+      'Tests cover ranking, case differences, and empty queries.'
+    ].join('\n'),
+    headSha: 'b'.repeat(40),
+    baseSha: 'a'.repeat(40),
+    headRepository: 'loombox-demo/notes',
+    reviewDecision: 'review_required',
+    checks: [
+      { name: 'Tests', state: 'success', detailsUrl: null },
+      { name: 'Typecheck', state: 'success', detailsUrl: null }
+    ],
+    labels: ['search'],
+    requestedReviewers: ['sam'],
+    comments: [
+      {
+        author: 'sam',
+        body: 'The empty-query behavior is clear. I’ll check the ranking changes next.',
+        url: 'https://github.com/loombox-demo/notes/pull/24#issuecomment-1',
+        createdAt: Date.UTC(2026, 11, 5, 10, 30)
+      }
+    ],
+    activityNotice: 'Issue discussion only. Review threads and other timeline events are not included.',
+    files: [
+      {
+        path: 'src/search.ts',
+        previousPath: null,
+        status: 'modified',
+        additions: SEARCH_ADDITION.trimEnd().split('\n').length,
+        deletions: 0,
+        patch: hunk,
+        patchState: 'available'
+      },
+      {
+        path: 'test/search.test.ts',
+        previousPath: null,
+        status: 'added',
+        additions: SEARCH_TEST.trimEnd().split('\n').length,
+        deletions: 0,
+        patch: `@@ -0,0 +1,${SEARCH_TEST.trimEnd().split('\n').length} @@\n${SEARCH_TEST.trimEnd()
+          .split('\n')
+          .map((line) => `+${line}`)
+          .join('\n')}\n`,
+        patchState: 'available'
+      }
+    ],
+    filesTruncated: false
+  }
+}
