@@ -1,0 +1,127 @@
+/* Row, gutter and comment styles live in panels.css; this adds files, layouts and states. */
+
+.diff-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.diff-toolbar {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--s-2) var(--s-4);
+  border-bottom: 1px solid var(--hairline);
+  background: var(--panel-solid);
+}
+
+.diff-file + .diff-file {
+  margin-top: var(--s-4);
+}
+
+.diff-file-header {
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: min(100%, 100cqw);
+  padding: var(--s-1) var(--s-4);
+  border-block: 1px solid var(--hairline);
+  background: var(--surface-1);
+  color: var(--text);
+  font-family: var(--font);
+}
+
+.diff-file-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-file-badge {
+  padding: 0 var(--s-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
+.diff-stat {
+  font: var(--fs-xs) / 1.5 var(--mono);
+}
+
+.diff-stat-add {
+  color: var(--ok);
+}
+
+.diff-stat-del {
+  color: var(--danger);
+}
+
+.diff-state {
+  position: sticky;
+  left: 0;
+  width: min(100%, 100cqw);
+  padding: var(--s-3) var(--s-4);
+  color: var(--text-muted);
+  font-family: var(--font);
+}
+
+/* Split halves share the pane width and wrap long lines instead of scrolling. */
+.diff-body[data-layout='split'] {
+  width: 100%;
+}
+
+.diff-split-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.diff-side {
+  display: flex;
+  min-width: 0;
+  min-height: 1.5em;
+  padding-right: var(--s-2);
+  color: var(--text-muted);
+}
+
+.diff-side + .diff-side {
+  border-left: 1px solid var(--hairline);
+}
+
+.diff-side .diff-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-side[data-kind='add'] {
+  background: var(--ok-a08);
+  color: var(--ok);
+}
+
+.diff-side[data-kind='del'] {
+  background: var(--danger-a08);
+  color: var(--danger);
+}
+
+.diff-side[data-kind='empty'] {
+  background: var(--surface-1);
+}
+
+.diff-body[data-layout='split'] .diff-row {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-split-row:hover .diff-comment-add {
+  opacity: 1;
+}

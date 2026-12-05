@@ -83,6 +83,9 @@ In Actions, run **Release desktop** on `main`, supplying a new semantic `version
 as `0.1.0`. Leave **Code sign and notarize** unchecked for the initial unsigned release.
 Enable it when Apple credentials and the website feed are configured. Explicitly enable
 **Publish an immutable GitHub release after validation** only when publication is intended.
+If source checks already passed locally for the exact release tree, enable **source_checked**
+to avoid repeating typecheck, lint, and tests. Installation, release compilation, signing,
+notarization, and final artifact verification still run. Leave it disabled otherwise.
 The workflow validates the source, builds in the selected mode, and publishes tag
 `desktop-v0.1.0` with:
 

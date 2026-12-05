@@ -944,3 +944,43 @@ body[data-modality='keyboard'] .term-actions button:focus-visible {
     transition: none;
   }
 }
+
+/* Changed-file explorer rows reuse the existing tree spacing and theme. */
+.changes-list .change-path {
+  flex: 1;
+}
+
+.change-status {
+  flex: none;
+  color: var(--warn);
+  font-size: var(--fs-xs);
+}
+
+.change-status[data-status='added'],
+.change-status[data-status='untracked'] {
+  color: var(--ok);
+}
+
+.change-status[data-status='deleted'] {
+  color: var(--danger);
+}
+
+.change-counts {
+  display: inline-flex;
+  flex: none;
+  gap: var(--s-1);
+  padding: 0 var(--s-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface-1);
+  color: var(--text-muted);
+  font: var(--fs-xs) / 1.5 var(--mono);
+}
+
+.change-counts [data-count='additions'] {
+  color: var(--ok);
+}
+
+.change-counts [data-count='deletions'] {
+  color: var(--danger);
+}

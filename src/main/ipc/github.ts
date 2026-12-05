@@ -1,5 +1,6 @@
 import type {
   BranchPrsResult,
+  PullRequestReviewResult,
   IntegrationBlocker,
   PullRequestListResult,
   WorkspacePrResult
@@ -137,6 +138,23 @@ export function registerGithubIpc(
       return blocker(err)
     }
   })
+
+  handle(
+    'github:review',
+    async ({ workspaceId, number, refresh }, caller): Promise<PullRequestReviewResult> => {
+      const workspace = getWorkspaceOrThrow(deps.db, workspaceId)
+      if (!visible(caller, workspace)) return { kind: 'failed', message: 'Workspace is not visible' }
+      const ref = parseGithubRepo(getProjectOrThrow(deps.db, workspace.projectId).remoteUrl)
+      if (ref === null) return { kind: 'no-remote' }
+      try {
+        const exec = forCaller === undefined ? ghExec : await forCaller(caller, workspaceId)
+        const scope = workspace.ownerId ?? caller?.userId ?? 'local'
+        return { kind: 'ok', review: await cache.review(ref, number, scope, exec, refresh) }
+      } catch (err) {
+        return blocker(err)
+      }
+    }
+  )
 
   handle('github:workspacePr', async ({ workspaceId, refresh }, caller): Promise<WorkspacePrResult> => {
     const workspace = getWorkspaceOrThrow(deps.db, workspaceId)

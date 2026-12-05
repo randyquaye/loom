@@ -1,5 +1,11 @@
 import { create } from 'zustand'
-import type { ChangeEntry, Diagnostic, FileNode, FilePreview } from '../../shared/ipc-contract'
+import type {
+  ChangeEntry,
+  Diagnostic,
+  FileNode,
+  FilePreview,
+  PullRequestReviewResult
+} from '../../shared/ipc-contract'
 import { useToasts } from '../components/ui/Toast'
 import { useProjects } from './projects'
 import { useUi } from './ui'
@@ -9,7 +15,21 @@ export function cacheKey(workspaceId: string, path: string): string {
   return `${workspaceId}:${path}`
 }
 
-export type ViewerMode = 'content' | 'diff'
+export type ViewerMode = 'content' | 'diff' | 'review' | 'pull-request'
+export type PullRequestTab = 'overview' | 'diff'
+
+interface PullRequestView {
+  number: number
+  tab: PullRequestTab
+  selectedPath: string | null
+  result: PullRequestReviewResult | null
+  loading: boolean
+  previous: {
+    path: string | null
+    mode: ViewerMode
+    pane: 'chat' | 'viewer' | 'terminal'
+  }
+}
 
 interface FilesState {
   /** Top level of each worktree; directories carry no children until expanded. */
@@ -23,6 +43,12 @@ interface FilesState {
   diffByPath: Record<string, string>
   diagnosticsByPath: Record<string, Diagnostic[]>
   changesByWorkspace: Record<string, ChangeEntry[]>
+  pullRequestByWorkspace: Record<string, PullRequestView>
+  openPullRequest(workspaceId: string, number: number): Promise<void>
+  loadPullRequest(workspaceId: string, refresh?: boolean): Promise<void>
+  selectPullRequestFile(workspaceId: string, path: string): void
+  setPullRequestTab(workspaceId: string, tab: PullRequestTab): void
+  closePullRequest(workspaceId: string): Promise<void>
   /** Clear this workspace's data and invalidate outstanding reads. */
   forgetWorkspaces(workspaceIds: readonly string[]): void
   loadTree(workspaceId: string): Promise<void>
@@ -40,6 +66,8 @@ interface FilesState {
   openDiff(workspaceId: string, path: string): Promise<void>
   /** Opens the pinned viewer in diff mode for a saved checkpoint (worktree vs checkpoint). */
   openCheckpointDiff(workspaceId: string, id: string): Promise<void>
+  /** Opens saved session review; filesystem refresh must never replace its immutable diff. */
+  openReview(workspaceId: string): void
   /** Clears the open path so the pinned viewer tab disappears; the viewer mode is kept. */
   closeViewer(workspaceId: string): void
 }
@@ -49,17 +77,22 @@ function withoutWorkspace<T>(records: Record<string, T>, workspaceId: string): R
 }
 
 const workspaceEpochs = new Map<string, number>()
+const viewerEpochs = new Map<string, number>()
 const readIds = new Map<string, symbol>()
 const pendingDirectories = new Map<string, Promise<void>>()
 const pendingPreviews = new Map<string, Promise<FilePreview>>()
 
 function currentRead(workspaceId: string, resource?: string): () => boolean {
   const epoch = workspaceEpochs.get(workspaceId) ?? 0
+  const viewerEpoch = viewerEpochs.get(workspaceId) ?? 0
+  const viewer = resource === undefined || resource.startsWith('diff:') || resource === 'pull-request'
   const key = resource === undefined ? undefined : cacheKey(workspaceId, resource)
   const id = Symbol()
   if (key !== undefined) readIds.set(key, id)
   return () =>
-    (workspaceEpochs.get(workspaceId) ?? 0) === epoch && (key === undefined || readIds.get(key) === id)
+    (workspaceEpochs.get(workspaceId) ?? 0) === epoch &&
+    (!viewer || (viewerEpochs.get(workspaceId) ?? 0) === viewerEpoch) &&
+    (key === undefined || readIds.get(key) === id)
 }
 
 function activateViewer(workspaceId: string): void {
@@ -100,6 +133,7 @@ export const useFiles = create<FilesState>((set, get) => ({
   diffByPath: {},
   diagnosticsByPath: {},
   changesByWorkspace: {},
+  pullRequestByWorkspace: {},
 
   forgetWorkspaces(workspaceIds) {
     for (const workspaceId of new Set(workspaceIds)) {
@@ -117,6 +151,7 @@ export const useFiles = create<FilesState>((set, get) => ({
         revealLineByWorkspace: drop(state.revealLineByWorkspace),
         revealDirectoryByWorkspace: drop(state.revealDirectoryByWorkspace),
         changesByWorkspace: drop(state.changesByWorkspace),
+        pullRequestByWorkspace: drop(state.pullRequestByWorkspace),
         childrenByPath: withoutWorkspace(state.childrenByPath, workspaceId),
         contentByPath: withoutWorkspace(state.contentByPath, workspaceId),
         diffByPath: withoutWorkspace(state.diffByPath, workspaceId),
@@ -158,10 +193,13 @@ export const useFiles = create<FilesState>((set, get) => ({
     const openPath = state.openPathByWorkspace[workspaceId] ?? null
     const showingDiff = state.viewerModeByWorkspace[workspaceId] === 'diff'
     const openKey = openPath === null ? null : cacheKey(workspaceId, openPath)
+    const previous = state.pullRequestByWorkspace[workspaceId]?.previous
+    const previousKey =
+      previous?.mode === 'diff' && previous.path ? cacheKey(workspaceId, previous.path) : null
     set({
       diffByPath: Object.fromEntries(
         Object.entries(get().diffByPath).filter(
-          ([key]) => !key.startsWith(prefix) || (showingDiff && key === openKey)
+          ([key]) => !key.startsWith(prefix) || (showingDiff && key === openKey) || key === previousKey
         )
       )
     })
@@ -292,6 +330,123 @@ export const useFiles = create<FilesState>((set, get) => ({
     if (line !== undefined) {
       set({ revealLineByWorkspace: { ...get().revealLineByWorkspace, [workspaceId]: line } })
     }
+  },
+
+  async openPullRequest(workspaceId, number) {
+    const state = get()
+    const existing = state.pullRequestByWorkspace[workspaceId]
+    const mode = state.viewerModeByWorkspace[workspaceId] ?? 'content'
+    viewerEpochs.set(workspaceId, (viewerEpochs.get(workspaceId) ?? 0) + 1)
+    if (mode === 'pull-request' && existing?.number === number) {
+      activateViewer(workspaceId)
+      if (existing.loading) await get().loadPullRequest(workspaceId, true)
+      return
+    }
+    const previous =
+      mode === 'pull-request' && existing
+        ? existing.previous
+        : {
+            path: state.openPathByWorkspace[workspaceId] ?? null,
+            mode,
+            pane: useUi.getState().workspacePane
+          }
+    set({
+      openPathByWorkspace: { ...state.openPathByWorkspace, [workspaceId]: `@pr/${number}` },
+      viewerModeByWorkspace: { ...state.viewerModeByWorkspace, [workspaceId]: 'pull-request' },
+      pullRequestByWorkspace: {
+        ...state.pullRequestByWorkspace,
+        [workspaceId]: { number, tab: 'overview', selectedPath: null, result: null, loading: true, previous }
+      }
+    })
+    activateViewer(workspaceId)
+    await get().loadPullRequest(workspaceId)
+  },
+
+  async loadPullRequest(workspaceId, refresh = false) {
+    const view = get().pullRequestByWorkspace[workspaceId]
+    if (!view) return
+    const current = currentRead(workspaceId, 'pull-request')
+    set({
+      pullRequestByWorkspace: { ...get().pullRequestByWorkspace, [workspaceId]: { ...view, loading: true } }
+    })
+    let result: PullRequestReviewResult
+    try {
+      result = await window.loom.github.review(workspaceId, view.number, refresh)
+    } catch (error) {
+      result = { kind: 'failed', message: String(error) }
+    }
+    if (!current()) return
+    const latest = get().pullRequestByWorkspace[workspaceId]
+    if (!latest || latest.number !== view.number) return
+    const paths = result.kind === 'ok' ? result.review.files.map((file) => file.path) : []
+    const selectedPath =
+      latest.selectedPath && paths.includes(latest.selectedPath) ? latest.selectedPath : (paths[0] ?? null)
+    set({
+      pullRequestByWorkspace: {
+        ...get().pullRequestByWorkspace,
+        [workspaceId]: { ...latest, result, loading: false, selectedPath }
+      }
+    })
+  },
+
+  selectPullRequestFile(workspaceId, path) {
+    const view = get().pullRequestByWorkspace[workspaceId]
+    if (view?.result?.kind !== 'ok' || !view.result.review.files.some((file) => file.path === path)) return
+    set({
+      pullRequestByWorkspace: {
+        ...get().pullRequestByWorkspace,
+        [workspaceId]: { ...view, selectedPath: path, tab: view.tab === 'overview' ? 'diff' : view.tab }
+      }
+    })
+  },
+
+  setPullRequestTab(workspaceId, tab) {
+    const view = get().pullRequestByWorkspace[workspaceId]
+    if (view)
+      set({ pullRequestByWorkspace: { ...get().pullRequestByWorkspace, [workspaceId]: { ...view, tab } } })
+  },
+
+  async closePullRequest(workspaceId) {
+    const view = get().pullRequestByWorkspace[workspaceId]
+    if (!view) return
+    const previous = view.previous
+    let restoredDiff: { key: string; diff: string } | undefined
+    if (previous.mode === 'diff' && previous.path !== null) {
+      const current = currentRead(workspaceId, 'diff:return')
+      try {
+        const diff = previous.path.startsWith('@checkpoint/')
+          ? await window.loom.git.diffCheckpoint(workspaceId, previous.path.slice('@checkpoint/'.length))
+          : await window.loom.git.diff(workspaceId, previous.path)
+        if (!current() || get().viewerModeByWorkspace[workspaceId] !== 'pull-request') return
+        restoredDiff = { key: cacheKey(workspaceId, previous.path), diff }
+      } catch (error) {
+        if (current()) useToasts.getState().push(`Could not restore diff: ${String(error)}`, 'err')
+        return
+      }
+    }
+    viewerEpochs.set(workspaceId, (viewerEpochs.get(workspaceId) ?? 0) + 1)
+    set({
+      ...(restoredDiff ? { diffByPath: { ...get().diffByPath, [restoredDiff.key]: restoredDiff.diff } } : {}),
+      openPathByWorkspace: { ...get().openPathByWorkspace, [workspaceId]: view.previous.path },
+      viewerModeByWorkspace: { ...get().viewerModeByWorkspace, [workspaceId]: view.previous.mode },
+      pullRequestByWorkspace: Object.fromEntries(
+        Object.entries(get().pullRequestByWorkspace).filter(([id]) => id !== workspaceId)
+      )
+    })
+    const { route } = useUi.getState()
+    if (route.name === 'workspace' && route.workspaceId === workspaceId)
+      useUi.setState({ workspacePane: view.previous.pane })
+  },
+
+  openReview(workspaceId) {
+    // Invalidate older live-file reads before selecting the independent review surface.
+    viewerEpochs.set(workspaceId, (viewerEpochs.get(workspaceId) ?? 0) + 1)
+    set({
+      openPathByWorkspace: { ...get().openPathByWorkspace, [workspaceId]: '@review' },
+      viewerModeByWorkspace: { ...get().viewerModeByWorkspace, [workspaceId]: 'review' },
+      revealLineByWorkspace: { ...get().revealLineByWorkspace, [workspaceId]: null }
+    })
+    activateViewer(workspaceId)
   },
 
   async openDiff(workspaceId, path) {

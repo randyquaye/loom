@@ -13,10 +13,11 @@ import { Notifications } from './routes/Notifications'
 import { Settings } from './routes/Settings'
 import { Workspace } from './routes/Workspace'
 import { watchBotAccess } from './routes/settings/BotsPage'
-import { SIDEBAR_DEFAULT, SIDEBAR_MIN, sidebarMax, usePanels } from './state/panels'
+import { SIDEBAR_DEFAULT, SIDEBAR_MIN, sidebarMax, rightMax, usePanels } from './state/panels'
 import { usePreferences } from './state/preferences'
 import { useUi } from './state/ui'
 import { useSubagentView } from './state/subagent-view'
+import { useFiles } from './state/files'
 
 export function App() {
   useEffect(watchBotAccess, [])
@@ -26,7 +27,8 @@ export function App() {
   if (pinnedWorkspaceId !== null && pinnedWorkspaceId !== workspaceId) setPinnedWorkspaceId(null)
   const [terminalTargets, setTerminalTargets] = useState<WorkspaceTerminalTargets | null>(null)
   const sidebarW = usePanels((s) => s.sidebarW)
-  const rightW = usePanels((s) => s.rightW)
+  const savedRightW = usePanels((s) => s.rightW)
+  const maxRight = usePanels(rightMax)
   const maxSidebar = usePanels(sidebarMax)
   const setSidebarW = usePanels((s) => s.setSidebarW)
   const setColumns = usePanels((s) => s.setColumns)
@@ -36,22 +38,36 @@ export function App() {
   const rightHidden = usePanels((s) => s.rightHidden)
   const autoHideSidebar = usePreferences((s) => s.autoHideSidebar)
   const isWorkspace = workspaceId !== null
-  const withLeft = !isWorkspace || (autoHideSidebar ? pinnedWorkspaceId === workspaceId : !leftHidden)
-  const peekSidebar = autoHideSidebar && !withLeft
-  const { child, parentId, autoHideRight } = useSubagentView(withLeft)
   const workspacePane = useUi((s) => s.workspacePane)
+  const reviewing = useFiles(
+    (s) =>
+      route.name === 'workspace' &&
+      workspacePane === 'viewer' &&
+      s.viewerModeByWorkspace[route.workspaceId] === 'review'
+  )
+  const viewingPr = useFiles(
+    (state) =>
+      route.name === 'workspace' &&
+      workspacePane === 'viewer' &&
+      state.viewerModeByWorkspace[route.workspaceId] === 'pull-request'
+  )
+  const rightW = viewingPr ? Math.min(savedRightW, maxRight) : savedRightW
+  const withLeft =
+    !isWorkspace || (!viewingPr && (autoHideSidebar ? pinnedWorkspaceId === workspaceId : !leftHidden))
+  const peekSidebar = autoHideSidebar && !withLeft && !viewingPr
+  const { child, parentId, autoHideRight } = useSubagentView(withLeft)
   useLayoutEffect(() => {
     usePanels.getState().setInspectorParentId(child && workspacePane === 'chat' ? (parentId ?? null) : null)
   }, [child, parentId, workspacePane])
   useEffect(() => {
     if (!child) usePanels.getState().setInspectorRightFor(null)
   }, [child])
-  const withRight = isWorkspace && !rightHidden && !autoHideRight
+  const withRight = isWorkspace && (viewingPr || (!rightHidden && !autoHideRight && !reviewing))
 
   // Re-clamp the docked panels when space opens up or closes in the workspace.
   useEffect(() => {
-    setColumns(withLeft, withRight)
-  }, [withLeft, withRight, setColumns])
+    if (!viewingPr) setColumns(withLeft, withRight)
+  }, [withLeft, withRight, viewingPr, setColumns])
 
   function toggleSidebar() {
     if (autoHideSidebar) setPinnedWorkspaceId(withLeft ? null : workspaceId)

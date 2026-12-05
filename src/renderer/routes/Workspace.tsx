@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { Composer } from '../components/chat/Composer'
 import { SubagentInspector } from '../components/chat/SubagentInspector'
 import { MessageList } from '../components/chat/MessageList'
@@ -20,7 +20,7 @@ import { useWorkspacePower } from '../state/workspace-power'
 import { useSubagentView } from '../state/subagent-view'
 import { CloudWorkspaceBar } from '../components/cloud/CloudWorkspaceBar'
 import { MAX_SESSIONS_PER_WORKSPACE } from '../../shared/limits'
-import type { RepoScriptsInfo, WorkspaceState } from '../../shared/ipc-contract'
+import type { ChangeEntry, RepoScriptsInfo, WorkspaceState } from '../../shared/ipc-contract'
 
 const RUN_GLYPHS = new Map([
   ['play', '▶'],
@@ -78,7 +78,7 @@ export function Workspace({
   )
   const closeViewer = useFiles((s) => s.closeViewer)
   const openPath = useFiles((s) => s.openPathByWorkspace[workspaceId] ?? null)
-  const rightW = usePanels((s) => s.rightW)
+  const savedRightW = usePanels((s) => s.rightW)
   const maxRight = usePanels(rightMax)
   const setRightW = usePanels((s) => s.setRightW)
   const rightHidden = usePanels((s) => s.rightHidden)
@@ -86,6 +86,30 @@ export function Workspace({
   const push = useToasts((s) => s.push)
   const commitPanels = usePanels((s) => s.commit)
   const pane = useUi((s) => s.workspacePane)
+  const reviewing = useFiles((s) => pane === 'viewer' && s.viewerModeByWorkspace[workspaceId] === 'review')
+  const viewingPr = useFiles(
+    (s) => pane === 'viewer' && s.viewerModeByWorkspace[workspaceId] === 'pull-request'
+  )
+  const rightW = viewingPr ? Math.min(savedRightW, maxRight) : savedRightW
+  const pullRequest = useFiles((s) => s.pullRequestByWorkspace[workspaceId])
+  const openPullRequest = useFiles((s) => s.openPullRequest)
+  const closePullRequest = useFiles((s) => s.closePullRequest)
+  const loadPullRequest = useFiles((s) => s.loadPullRequest)
+  const selectPullRequestFile = useFiles((s) => s.selectPullRequestFile)
+  const prChanges = useMemo(
+    (): ChangeEntry[] =>
+      pullRequest?.result?.kind === 'ok'
+        ? pullRequest.result.review.files.map((file) => ({
+            path: file.path,
+            status: file.status,
+            staged: false,
+            unstaged: false,
+            additions: file.additions,
+            deletions: file.deletions
+          }))
+        : [],
+    [pullRequest?.result]
+  )
   const setPane = (workspacePane: 'chat' | 'viewer' | 'terminal') => useUi.setState({ workspacePane })
   const [terminalTabs, setTerminalTabs] = useState<HTMLDivElement | null>(null)
   const [terminalBody, setTerminalBody] = useState<HTMLDivElement | null>(null)
@@ -211,22 +235,40 @@ export function Workspace({
     <>
       <main className="main glass">
         <div className="topbar workspace-topbar">
-          <button
-            type="button"
-            className="icon-btn workspace-pane-toggle"
-            aria-pressed={sidebarHidden}
-            title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
-            aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
-            onClick={onToggleSidebar}
-          >
-            ◧
-          </button>
+          {viewingPr ? (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              aria-label="Back"
+              onClick={() => {
+                const number = pullRequest?.number
+                void closePullRequest(workspaceId).then(() => {
+                  document
+                    .querySelector<HTMLButtonElement>(`[aria-label="Open pull request #${number}"]`)
+                    ?.focus()
+                })
+              }}
+            >
+              ← Back
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="icon-btn workspace-pane-toggle"
+              aria-pressed={sidebarHidden}
+              title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
+              aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
+              onClick={onToggleSidebar}
+            >
+              ◧
+            </button>
+          )}
           <span className="grow">{workspace?.name ?? workspaceId}</span>
           {workspace?.bot && (
             <span className="settings-state">Bot · {readOnly ? 'View only' : 'Control'}</span>
           )}
           <div className="row workspace-topbar-actions">
-            {actions.length > 0 && (
+            {!viewingPr && actions.length > 0 && (
               <div className="workspace-run-actions" role="group" aria-label="Run actions">
                 {actions.map((action) => (
                   <button
@@ -257,7 +299,12 @@ export function Workspace({
                 ))}
               </div>
             )}
-            <PrStatus workspaceId={workspaceId} ready={ready} />
+            <PrStatus
+              workspaceId={workspaceId}
+              ready={ready}
+              selectedNumber={viewingPr ? pullRequest?.number : undefined}
+              onOpen={(number) => void openPullRequest(workspaceId, number)}
+            />
             {cloudContainer && (
               <CloudWorkspaceBar
                 key={workspaceId}
@@ -272,6 +319,7 @@ export function Workspace({
           <button
             type="button"
             className="icon-btn workspace-pane-toggle"
+            hidden={reviewing || viewingPr}
             aria-pressed={rightHidden || autoHideRight}
             title={rightHidden || autoHideRight ? 'Show side panel' : 'Hide side panel'}
             aria-label={rightHidden || autoHideRight ? 'Show side panel' : 'Hide side panel'}
@@ -311,7 +359,7 @@ export function Workspace({
             )}
           </div>
         )}
-        <div className="tabs-row">
+        <div className="tabs-row workspace-review-tabs" hidden={viewingPr}>
           <div
             ref={setTerminalTabs}
             className="tabs session-tabs term-center-tabs"
@@ -328,7 +376,13 @@ export function Workspace({
                 title={openPath}
                 onClick={() => setPane('viewer')}
               >
-                <span className="tab-label">{openPath.split('/').pop() ?? openPath}</span>
+                <span className="tab-label">
+                  {openPath === '@review'
+                    ? 'Session review'
+                    : openPath.startsWith('@pr/')
+                      ? `PR #${openPath.slice(4)}`
+                      : (openPath.split('/').pop() ?? openPath)}
+                </span>
               </button>
               <button
                 type="button"
@@ -394,10 +448,23 @@ export function Workspace({
         onChange={setRightW}
         onCommit={commitPanels}
       />
-      <section ref={setTerminalDock} className="rightpane glass">
+      <section ref={setTerminalDock} className="rightpane glass" data-pr-review={viewingPr}>
         {filesReady && (
           <>
-            <FileTree workspaceId={workspaceId} />
+            <FileTree
+              workspaceId={workspaceId}
+              entries={viewingPr ? prChanges : undefined}
+              loading={viewingPr && pullRequest?.loading === true}
+              error={
+                viewingPr && pullRequest?.result && pullRequest.result.kind !== 'ok'
+                  ? 'Pull request changes unavailable.'
+                  : undefined
+              }
+              selectedPath={viewingPr ? pullRequest?.selectedPath : undefined}
+              onSelect={viewingPr ? (path) => selectPullRequestFile(workspaceId, path) : undefined}
+              onRefresh={viewingPr ? () => loadPullRequest(workspaceId, true) : undefined}
+              forceChanges={viewingPr}
+            />
             {cloud && ready && !readOnly && (
               <XtermPane
                 cloud

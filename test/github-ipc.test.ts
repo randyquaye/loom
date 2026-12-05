@@ -6,13 +6,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Handler = (event: unknown, input: unknown) => unknown
 const handlers = new Map<string, Handler>()
-const { indexPrs, detailPr, branches } = vi.hoisted(() => ({
+const { indexPrs, detailPr, reviewPr, branches } = vi.hoisted(() => ({
   indexPrs: vi.fn(),
   detailPr: vi.fn(),
+  reviewPr: vi.fn(),
   branches: vi.fn()
 }))
 vi.mock('../src/main/integrations/github/repository-prs', () => ({
-  createRepositoryPrCache: () => ({ list: indexPrs, detail: detailPr })
+  createRepositoryPrCache: () => ({ list: indexPrs, detail: detailPr, review: reviewPr })
 }))
 vi.mock('../src/main/workspace/worktree-tracking', () => ({ refreshWorkspaceBranches: branches }))
 
@@ -280,4 +281,41 @@ describe('github:workspacePr', () => {
       pullRequests: [{ number: 7, sessionIds: ['s1'] }, { number: 42 }]
     })
   })
+})
+
+describe('github:review workspace isolation', () => {
+  it('resolves the repository from the workspace without observing branches', async () => {
+    reviewPr.mockResolvedValue({ number: 9 })
+    branches.mockClear()
+    await expect(call('github:review', { workspaceId: 'w-github', number: 9 })).resolves.toEqual({
+      kind: 'ok',
+      review: { number: 9 }
+    })
+    expect(reviewPr).toHaveBeenCalledWith(
+      { owner: 'octocat', repo: 'hello-world' },
+      9,
+      'local',
+      expect.anything(),
+      undefined
+    )
+    expect(branches).not.toHaveBeenCalled()
+  })
+  it('rejects non-positive PR numbers before issuing reads', async () => {
+    reviewPr.mockClear()
+    await expect(call('github:review', { workspaceId: 'w-github', number: -1 })).rejects.toThrow()
+    expect(reviewPr).not.toHaveBeenCalled()
+  })
+})
+
+it('denies hidden workspaces before obtaining GitHub credentials', async () => {
+  const { registerGithubIpc } = await import('../src/main/ipc/github')
+  const { dispatch } = await import('../src/main/ipc/registry')
+  const credentials = vi.fn()
+  registerGithubIpc({ db: seededDb(), dataRoot: tmpdir(), secrets: {} as never }, credentials, () => false)
+  reviewPr.mockClear()
+  await expect(
+    dispatch('github:review', { workspaceId: 'w-github', number: 9 }, { userId: 'other' })
+  ).resolves.toMatchObject({ kind: 'failed' })
+  expect(credentials).not.toHaveBeenCalled()
+  expect(reviewPr).not.toHaveBeenCalled()
 })

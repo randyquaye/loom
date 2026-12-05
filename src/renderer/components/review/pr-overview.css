@@ -1,0 +1,133 @@
+.pr-overview-container {
+  container-type: inline-size;
+  min-width: 0;
+  width: 100%;
+}
+
+.pr-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 240px);
+  align-items: start;
+  gap: var(--s-6);
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: var(--s-5);
+  color: var(--text);
+  font: var(--fs-sm) / 1.6 var(--font);
+}
+
+.pr-overview-reading,
+.pr-overview-status {
+  min-width: 0;
+}
+
+.pr-overview h2 {
+  margin: 0 0 var(--s-3);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.pr-overview p {
+  margin: 0 0 var(--s-3);
+}
+
+.pr-overview-description,
+.pr-overview-comment {
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  padding: var(--s-4);
+  overflow-wrap: anywhere;
+}
+
+.pr-overview-discussion {
+  margin-top: var(--s-6);
+}
+
+.pr-overview-muted {
+  color: var(--text-muted);
+}
+
+.pr-overview-comments,
+.pr-overview-checks {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.pr-overview-comment + .pr-overview-comment {
+  margin-top: var(--s-4);
+}
+
+.pr-overview-comment header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-2);
+  margin-bottom: var(--s-3);
+}
+
+.pr-overview-comment time {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
+.pr-overview-status {
+  border-left: 1px solid var(--border);
+  padding-left: var(--s-5);
+}
+
+.pr-overview-status section {
+  padding-bottom: var(--s-4);
+  margin-bottom: var(--s-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.pr-overview-checks li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  margin-top: var(--s-2);
+}
+
+.pr-overview-check-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pr-overview-link {
+  color: inherit;
+  text-align: left;
+}
+
+.pr-overview-link:hover {
+  text-decoration: underline;
+}
+
+.pr-overview [data-tone='ok'] {
+  color: var(--ok);
+}
+
+.pr-overview [data-tone='danger'] {
+  color: var(--danger);
+}
+
+.pr-overview [data-tone='warn'] {
+  color: var(--warn);
+}
+
+@container (max-width: 680px) {
+  .pr-overview {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-4);
+  }
+
+  .pr-overview-status {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+    padding: var(--s-4) 0 0;
+  }
+}

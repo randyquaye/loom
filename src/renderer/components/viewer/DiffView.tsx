@@ -1,99 +1,12 @@
-import { Fragment, useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { CommentRow } from '../../../shared/ipc-contract'
 import { cacheKey, useFiles } from '../../state/files'
 import { useProjects } from '../../state/projects'
 import { useToasts } from '../ui/Toast'
-import '../panels/panels.css'
+import { DiffContent, type DiffLayout } from './DiffContent'
+import type { DiffFile as ParsedFile, DiffRow } from './diff-parse'
 
-type RowKind = 'add' | 'del' | 'hunk' | 'header' | 'note' | 'ctx'
-
-/** Git quotes paths containing control characters and UTF-8 octal byte escapes. */
-function newSidePath(header: string): string | null {
-  let path = header.slice(4)
-  if (path.startsWith('"')) {
-    if (!path.endsWith('"')) return null
-    const encoder = new TextEncoder()
-    const escapes: Record<string, string> = {
-      a: '\u0007',
-      b: '\b',
-      f: '\f',
-      n: '\n',
-      r: '\r',
-      t: '\t',
-      v: '\u000b',
-      '"': '"',
-      '\\': '\\'
-    }
-    const bytes: number[] = []
-    for (const part of path.slice(1, -1).match(/\\[0-7]{1,3}|\\.|[^\\]+/g) ?? []) {
-      if (/^\\[0-7]{1,3}$/.test(part)) bytes.push(parseInt(part.slice(1), 8))
-      else
-        bytes.push(
-          ...encoder.encode(part.startsWith('\\') ? (escapes[part.slice(1)] ?? part.slice(1)) : part)
-        )
-    }
-    path = new TextDecoder().decode(Uint8Array.from(bytes))
-  }
-  return path.startsWith('b/') ? path.slice(2) : null
-}
-
-function diffRows(
-  diff: string
-): { text: string; kind: RowKind; newLine: number | null; path: string | null }[] {
-  let inHunk = false
-  let nextLine: number | null = null
-  let newFile = false
-  let path: string | null = null
-  return diff
-    .replace(/\n$/, '')
-    .split(/\r?\n/)
-    .map((line) => {
-      let kind: RowKind = 'ctx'
-      let newLine: number | null = null
-      if (line.startsWith('diff --git ')) {
-        inHunk = false
-        nextLine = null
-        newFile = false
-        path = null
-      }
-      if (line.startsWith('@@')) {
-        inHunk = true
-        kind = 'hunk'
-        const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
-        nextLine = hunk === null ? null : Number(hunk[1])
-        // The untracked-file preview uses +<row count> without a start/count pair.
-        if (newFile && /^@@ -0,0 \+\d+ @@/.test(line)) nextLine = 1
-      } else if (
-        /^\+?… \d+ more (?:diff )?lines not shown$/.test(line) ||
-        line.startsWith('binary or unreadable file:') ||
-        line.startsWith('Binary files ') ||
-        line.startsWith('\\ No newline at end of file')
-      ) {
-        kind = 'note'
-      } else if (!inHunk && (line.startsWith('--- ') || line.startsWith('+++ '))) {
-        kind = 'header'
-        if (line.startsWith('--- ')) newFile = line === '--- /dev/null'
-        if (line.startsWith('+++ ')) path = newSidePath(line)
-      } else if (line.startsWith('+')) {
-        kind = 'add'
-      } else if (line.startsWith('-')) {
-        kind = 'del'
-      }
-      // Deletions and no-newline/truncation notes never consume a new-side line.
-      if (inHunk && nextLine !== null && (kind === 'add' || (kind === 'ctx' && line.startsWith(' ')))) {
-        newLine = nextLine > 0 ? nextLine : null
-        nextLine++
-      }
-      const stripPrefix =
-        kind === 'add' ||
-        kind === 'del' ||
-        (kind === 'ctx' && line.startsWith(' ')) ||
-        (kind === 'note' && line.startsWith('+… '))
-      return { text: stripPrefix ? line.slice(1) : line, kind, newLine, path }
-    })
-}
-
-const GUTTER: Record<RowKind, string> = { add: '+', del: '−', hunk: '', header: '', note: '', ctx: '' }
+export { DiffContent, type DiffLayout } from './DiffContent'
 
 /** The viewer body owns scrolling; the row canvas grows to fit the longest line. */
 export function DiffView({ workspaceId, path }: { workspaceId: string; path: string }) {
@@ -113,6 +26,7 @@ function DiffFile({ workspaceId, path }: { workspaceId: string; path: string }) 
   const [comments, setComments] = useState<CommentRow[]>([])
   const [editingLine, setEditingLine] = useState<string | null>(null)
   const [mutating, setMutating] = useState(false)
+  const [layout, setLayout] = useState<DiffLayout>('unified')
   const request = useRef({ active: false, version: 0, mutating: false })
   const opener = useRef<HTMLButtonElement | null>(null)
   const editorId = useId()
@@ -196,106 +110,111 @@ function DiffFile({ workspaceId, path }: { workspaceId: string; path: string }) 
     items.push(comment)
     commentsByLine.set(key, items)
   }
-  return (
-    <div className="diff-body" role="region" aria-label={`Diff of ${path}`}>
-      {diffRows(diff).map(({ text, kind, newLine, path: rowPath }, i) => {
-        // Checkpoint views contain multiple files, so use each hunk's actual new-side path.
-        const commentPath = path.startsWith('@checkpoint/') ? rowPath : path
-        const lineKey =
-          commentPath !== null && newLine !== null ? cacheKey(commentPath, String(newLine)) : null
-        return (
-          <Fragment key={`${i}:${lineKey}:${text}`}>
-            <div className="diff-row" data-kind={kind}>
-              <span className="diff-comment-gutter">
-                {!readOnly && newLine !== null && lineKey !== null && (
-                  <button
-                    type="button"
-                    className="diff-comment-add"
-                    aria-label={`Comment on line ${newLine}`}
-                    aria-expanded={editingLine === lineKey}
-                    aria-controls={editingLine === lineKey ? editorId : undefined}
-                    title={`Comment on ${commentPath}:${newLine}`}
-                    disabled={mutating}
-                    onClick={(event) => {
-                      opener.current = event.currentTarget
-                      setEditingLine(lineKey)
-                    }}
-                  >
-                    +
-                  </button>
-                )}
-              </span>
-              <span className="diff-line-number" aria-hidden="true">
-                {newLine}
-              </span>
-              <span className="diff-gutter" aria-hidden={kind !== 'add' && kind !== 'del'}>
-                {GUTTER[kind]}
-              </span>
-              <span className="diff-text">{text}</span>
-            </div>
-            {lineKey !== null &&
-              commentsByLine.get(lineKey)?.map((comment) => (
-                <div
-                  key={comment.id}
-                  className="diff-comment-row"
-                  role="group"
-                  aria-label={`Comment on line ${newLine}`}
+  function annotate(file: ParsedFile, row: DiffRow) {
+    // Checkpoint views contain multiple files, so anchor on each file's actual new-side path.
+    const commentPath = path.startsWith('@checkpoint/') ? file.path : path
+    const newLine = row.newLine
+    if (commentPath === null || newLine === null) return null
+    const lineKey = cacheKey(commentPath, String(newLine))
+    return {
+      action: !readOnly && (
+        <button
+          type="button"
+          className="diff-comment-add"
+          aria-label={`Comment on line ${newLine}`}
+          aria-expanded={editingLine === lineKey}
+          aria-controls={editingLine === lineKey ? editorId : undefined}
+          title={`Comment on ${commentPath}:${newLine}`}
+          disabled={mutating}
+          onClick={(event) => {
+            opener.current = event.currentTarget
+            setEditingLine(lineKey)
+          }}
+        >
+          +
+        </button>
+      ),
+      after: (
+        <>
+          {commentsByLine.get(lineKey)?.map((comment) => (
+            <div
+              key={comment.id}
+              className="diff-comment-row"
+              role="group"
+              aria-label={`Comment on line ${newLine}`}
+            >
+              <svg
+                className="diff-comment-glyph"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                aria-hidden="true"
+              >
+                <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" />
+              </svg>
+              <div className="diff-comment-copy">
+                <p className="diff-comment-body">{comment.body}</p>
+                <time
+                  className="diff-comment-time"
+                  dateTime={new Date(comment.createdAt).toISOString()}
+                  title={new Date(comment.createdAt).toLocaleString()}
                 >
-                  <svg
-                    className="diff-comment-glyph"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    aria-hidden="true"
-                  >
-                    <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" />
-                  </svg>
-                  <div className="diff-comment-copy">
-                    <p className="diff-comment-body">{comment.body}</p>
-                    <time
-                      className="diff-comment-time"
-                      dateTime={new Date(comment.createdAt).toISOString()}
-                      title={new Date(comment.createdAt).toLocaleString()}
-                    >
-                      {new Date(comment.createdAt).toLocaleString([], {
-                        month: 'short',
-                        day: 'numeric',
-                        hour: 'numeric',
-                        minute: '2-digit'
-                      })}
-                    </time>
-                  </div>
-                  {!readOnly && (
-                    <button
-                      type="button"
-                      className="diff-comment-remove"
-                      aria-label={`Remove comment on line ${newLine}`}
-                      disabled={mutating}
-                      onClick={() => void removeComment(comment.id)}
-                    >
-                      ×
-                    </button>
-                  )}
-                </div>
-              ))}
-            {!readOnly &&
-              newLine !== null &&
-              commentPath !== null &&
-              lineKey !== null &&
-              editingLine === lineKey && (
-                <CommentComposer
-                  key={newLine}
-                  id={editorId}
-                  line={newLine}
-                  pending={mutating}
-                  onSave={(body) => saveComment(commentPath, newLine, body)}
-                  onClose={closeEditor}
-                />
+                  {new Date(comment.createdAt).toLocaleString([], {
+                    month: 'short',
+                    day: 'numeric',
+                    hour: 'numeric',
+                    minute: '2-digit'
+                  })}
+                </time>
+              </div>
+              {!readOnly && (
+                <button
+                  type="button"
+                  className="diff-comment-remove"
+                  aria-label={`Remove comment on line ${newLine}`}
+                  disabled={mutating}
+                  onClick={() => void removeComment(comment.id)}
+                >
+                  ×
+                </button>
               )}
-          </Fragment>
-        )
-      })}
+            </div>
+          ))}
+          {!readOnly && editingLine === lineKey && (
+            <CommentComposer
+              key={newLine}
+              id={editorId}
+              line={newLine}
+              pending={mutating}
+              onSave={(body) => saveComment(commentPath, newLine, body)}
+              onClose={closeEditor}
+            />
+          )}
+        </>
+      )
+    }
+  }
+
+  return (
+    <div className="diff-view" role="region" aria-label={`Diff of ${path}`}>
+      <div className="diff-toolbar">
+        <div className="segmented" role="radiogroup" aria-label="Diff layout">
+          {(['unified', 'split'] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              role="radio"
+              aria-checked={layout === value}
+              data-on={layout === value}
+              onClick={() => setLayout(value)}
+            >
+              {value === 'unified' ? 'Unified' : 'Split'}
+            </button>
+          ))}
+        </div>
+      </div>
+      <DiffContent diff={diff} layout={layout} annotate={annotate} />
     </div>
   )
 }

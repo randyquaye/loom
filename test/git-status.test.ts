@@ -66,3 +66,71 @@ describe('git status and diff', () => {
     expect(untracked).toContain('+new')
   })
 })
+
+describe('worktree change counts', () => {
+  it('counts net HEAD changes when staged and unstaged edits cancel', async () => {
+    const root = await repo()
+    await writeFile(path.join(root, 'a.txt'), 'changed\n')
+    await exec('git', ['-C', root, 'add', 'a.txt'])
+    await writeFile(path.join(root, 'a.txt'), 'one\n')
+    expect((await listChanges(root)).find((e) => e.path === 'a.txt')).toMatchObject({
+      additions: 0,
+      deletions: 0
+    })
+  })
+  it('keeps renamed paths verbatim and counts untracked text without binary guesses', async () => {
+    const root = await repo()
+    await exec('git', ['-C', root, 'mv', 'a.txt', 'renamed\tfile.txt'])
+    await writeFile(path.join(root, 'new.txt'), 'first\nsecond')
+    await writeFile(path.join(root, 'binary'), Buffer.from([0, 1, 2]))
+    const entries = await listChanges(root)
+    expect(entries.find((e) => e.path === 'renamed\tfile.txt')).toMatchObject({
+      status: 'renamed',
+      additions: 0,
+      deletions: 0
+    })
+    expect(entries.find((e) => e.path === 'new.txt')).toMatchObject({ additions: 2, deletions: 0 })
+    expect(entries.find((e) => e.path === 'binary')?.additions).toBeUndefined()
+  })
+})
+
+it('leaves tracked binary counts unknown and counts staged and unstaged text together', async () => {
+  const root = await repo()
+  await writeFile(path.join(root, 'a.txt'), 'one\nstaged\n')
+  await exec('git', ['-C', root, 'add', 'a.txt'])
+  await writeFile(path.join(root, 'a.txt'), 'one\nstaged\nunstaged\n')
+  await writeFile(path.join(root, 'b.txt'), Buffer.from([0, 1, 2]))
+  const entries = await listChanges(root)
+  expect(entries.find((e) => e.path === 'a.txt')).toMatchObject({ additions: 2, deletions: 0 })
+  expect(entries.find((e) => e.path === 'b.txt')?.additions).toBeUndefined()
+})
+it('counts a fully rewritten staged rename against its original content', async () => {
+  const root = await repo()
+  await exec('git', ['-C', root, 'mv', 'a.txt', 'renamed.txt'])
+  await writeFile(path.join(root, 'renamed.txt'), 'entirely different\n')
+  expect((await listChanges(root)).find((e) => e.path === 'renamed.txt')).toMatchObject({
+    additions: 1,
+    deletions: 1
+  })
+})
+it('counts staged additions before the first commit', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'loom-unborn-'))
+  await exec('git', ['-C', root, 'init', '-q'])
+  await writeFile(path.join(root, 'new.txt'), 'new\n')
+  await exec('git', ['-C', root, 'add', 'new.txt'])
+  expect(await listChanges(root)).toMatchObject([{ path: 'new.txt', additions: 1, deletions: 0 }])
+})
+
+it('does not follow untracked symlinks for counts or list ignored targets', async () => {
+  const { symlink } = await import('node:fs/promises')
+  const root = await repo()
+  await writeFile(path.join(root, '.gitignore'), 'ignored.txt\n')
+  await writeFile(path.join(root, 'ignored.txt'), 'private\ncontent\n')
+  await symlink('ignored.txt', path.join(root, 'inside-link'))
+  await symlink(path.join(tmpdir(), 'not-in-workspace'), path.join(root, 'outside-link'))
+  const entries = await listChanges(root)
+  expect(entries.some((e) => e.path === 'ignored.txt')).toBe(false)
+  expect(entries.find((e) => e.path === 'inside-link')).toMatchObject({ status: 'untracked' })
+  expect(entries.find((e) => e.path === 'inside-link')?.additions).toBeUndefined()
+  expect(entries.find((e) => e.path === 'outside-link')?.additions).toBeUndefined()
+})

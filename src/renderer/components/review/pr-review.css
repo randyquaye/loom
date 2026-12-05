@@ -1,0 +1,142 @@
+.pr-review {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+}
+
+.pr-review-head {
+  padding: var(--s-4) var(--s-5) var(--s-2);
+}
+
+.pr-review-title,
+.pr-review-meta,
+.pr-diff-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.pr-review-title h1 {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pr-review-title > span {
+  flex: none;
+  font: var(--fs-md) var(--mono);
+}
+
+.pr-review-meta {
+  flex-wrap: wrap;
+  margin-top: var(--s-2);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.pr-status[aria-label='Workspace pull requests'] {
+  max-width: min(42vw, 480px);
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+
+.pr-status[aria-label='Workspace pull requests'] > button {
+  flex: none;
+}
+
+.pr-review-state[data-state='open'] {
+  color: var(--ok);
+}
+.pr-review-state[data-state='closed'] {
+  color: var(--danger);
+}
+.pr-review-state[data-state='merged'] {
+  color: var(--pr-merged);
+}
+
+.pr-review-tabs {
+  display: flex;
+  gap: var(--s-2);
+  padding: 0 var(--s-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.pr-review-tabs .tab {
+  padding: var(--s-2) var(--s-3);
+}
+
+.pr-overview-pane {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.pr-code-layout {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+}
+
+.pr-code-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pr-diff-toolbar {
+  flex-wrap: wrap;
+  padding: var(--s-2) var(--s-3);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-xs);
+}
+
+.pr-diff-refs {
+  flex: 1;
+  min-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+
+.pr-diff-toolbar .segmented {
+  margin-left: auto;
+}
+
+.pr-diff-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  container-type: inline-size;
+}
+
+.pr-review-empty {
+  padding: var(--s-5);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.pr-review-notice {
+  margin: 0;
+  padding: var(--s-2) var(--s-3);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+
+.pr-overview-pane[hidden],
+.pr-code-layout[hidden],
+.workspace-review-tabs[hidden],
+.rightpane[data-pr-review='true'] .term-panel,
+.rightpane[data-pr-review='true'] .splitter-y {
+  display: none;
+}

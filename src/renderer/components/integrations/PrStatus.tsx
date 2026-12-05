@@ -72,7 +72,17 @@ function checksSummary(checks: PrCheck[]): string {
  * focus, and every minute while the document is visible; the last two skip while a fetch is in
  * flight.
  */
-export function PrStatus({ workspaceId, ready }: { workspaceId: string; ready: boolean }) {
+export function PrStatus({
+  workspaceId,
+  ready,
+  selectedNumber,
+  onOpen
+}: {
+  workspaceId: string
+  ready: boolean
+  selectedNumber?: number | undefined
+  onOpen?: ((number: number) => void) | undefined
+}) {
   const [attempt, setAttempt] = useState(0)
   // Keyed by workspace and attempt so a stale answer never shows and loading is derived.
   const [fetched, setFetched] = useState<{
@@ -210,6 +220,36 @@ export function PrStatus({ workspaceId, ready }: { workspaceId: string; ready: b
       >
         No PR
       </span>
+    )
+  }
+
+  if (onOpen) {
+    const items = related.length > 0 ? related : [pr]
+    return (
+      <div className="row pr-status" aria-label="Workspace pull requests">
+        {items.map((item) => (
+          <button
+            key={item.number}
+            type="button"
+            className="badge pr-status-chip"
+            aria-label={`Open pull request #${item.number}`}
+            aria-pressed={selectedNumber === item.number}
+            title={`${item.title} · ${item.isDraft ? 'draft' : item.state}`}
+            onClick={() => onOpen(item.number)}
+          >
+            #{item.number}
+            <span className="pr-status-review" data-tone={item.state === 'open' ? 'ok' : 'default'}>
+              {item.isDraft
+                ? 'Draft'
+                : item.state === 'merged'
+                  ? 'Merged'
+                  : item.state === 'closed'
+                    ? 'Closed'
+                    : ''}
+            </span>
+          </button>
+        ))}
+      </div>
     )
   }
 

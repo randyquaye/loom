@@ -5,7 +5,7 @@ import { usePanels } from '../../state/panels'
 import { useProjects } from '../../state/projects'
 import { ContextMenu } from '../ui/ContextMenu'
 import { useToasts } from '../ui/Toast'
-import { ChangesPanel } from './ChangesPanel'
+import { ChangesPanel, type ChangesPanelProps } from './ChangesPanel'
 import '../panels/panels.css'
 
 function indentOf(depth: number): CSSProperties {
@@ -117,7 +117,21 @@ function TreeNode({ node, depth, workspaceId, expandedPaths, toggle, loadDirecto
   )
 }
 
-function Explorer({ workspaceId }: { workspaceId: string }) {
+export interface FileTreeProps extends ChangesPanelProps {
+  forceChanges?: boolean
+  onRefresh?: (() => void | Promise<void>) | undefined
+}
+
+function Explorer({
+  workspaceId,
+  entries,
+  loading,
+  selectedPath,
+  onSelect,
+  error,
+  forceChanges = false,
+  onRefresh
+}: FileTreeProps) {
   const cloud = useProjects((s) =>
     Object.values(s.workspacesByProject)
       .flat()
@@ -133,7 +147,9 @@ function Explorer({ workspaceId }: { workspaceId: string }) {
   const reveal = useFiles((s) => s.revealDirectoryByWorkspace[workspaceId])
   const treeRef = useRef<HTMLDivElement>(null)
   const revealed = useRef<typeof reveal>(undefined)
-  const [tab, setTab] = useState<'files' | 'changes'>('files')
+  const [chosenTab, setTab] = useState<'files' | 'changes'>('files')
+  const tab = forceChanges ? 'changes' : chosenTab
+  const visibleChanges = entries ?? changes
   const [expandedPaths, setExpandedPaths] = useState<ReadonlySet<string>>(() => new Set())
   const [refreshingTree, setRefreshingTree] = useState(false)
   const [refreshingChanges, setRefreshingChanges] = useState(false)
@@ -144,11 +160,11 @@ function Explorer({ workspaceId }: { workspaceId: string }) {
   const id = useId()
 
   useEffect(() => {
-    if (reveal === undefined) return
+    if (reveal === undefined || forceChanges || entries !== undefined) return
     setTab('files')
     setExpandedPaths((paths) => new Set([...paths, ...reveal.ancestors]))
     usePanels.getState().setRightHidden(false)
-  }, [reveal])
+  }, [reveal, forceChanges, entries])
 
   useEffect(() => {
     if (
@@ -188,18 +204,19 @@ function Explorer({ workspaceId }: { workspaceId: string }) {
     setRefreshingChanges(true)
     setChangesError(null)
     try {
-      await loadChanges(workspaceId)
+      if (onRefresh) await onRefresh()
+      else if (entries === undefined) await loadChanges(workspaceId)
     } catch (err) {
       setChangesError(String(err))
     } finally {
       changesPending.current = false
       setRefreshingChanges(false)
     }
-  }, [loadChanges, workspaceId])
+  }, [loadChanges, workspaceId, onRefresh, entries])
 
   useEffect(() => {
-    if (tab === 'changes' && changes === undefined) void refreshChanges()
-  }, [tab, changes, refreshChanges])
+    if (tab === 'changes' && entries === undefined && changes === undefined) void refreshChanges()
+  }, [tab, changes, entries, refreshChanges])
 
   async function refreshTree() {
     setRefreshingTree(true)
@@ -233,6 +250,7 @@ function Explorer({ workspaceId }: { workspaceId: string }) {
             role="tab"
             aria-selected={tab === 'files'}
             aria-controls={`${id}-files-panel`}
+            disabled={forceChanges}
             onClick={() => setTab('files')}
           >
             Files
@@ -243,10 +261,12 @@ function Explorer({ workspaceId }: { workspaceId: string }) {
             role="tab"
             aria-selected={tab === 'changes'}
             aria-controls={`${id}-changes-panel`}
-            onClick={() => setTab('changes')}
+            onClick={() => {
+              if (!forceChanges) setTab('changes')
+            }}
           >
             Changes
-            {changes !== undefined && <span className="explorer-count">{changes.length}</span>}
+            {visibleChanges !== undefined && <span className="explorer-count">{visibleChanges.length}</span>}
           </button>
         </div>
         <button
@@ -310,10 +330,17 @@ function Explorer({ workspaceId }: { workspaceId: string }) {
         id={`${id}-changes-panel`}
         role="tabpanel"
         aria-labelledby={`${id}-changes-tab`}
-        aria-busy={refreshingChanges}
+        aria-busy={refreshingChanges || loading}
         hidden={tab !== 'changes'}
       >
-        <ChangesPanel workspaceId={workspaceId} error={changesError} />
+        <ChangesPanel
+          workspaceId={workspaceId}
+          error={error ?? (entries === undefined ? changesError : null)}
+          entries={entries}
+          loading={loading}
+          selectedPath={selectedPath}
+          onSelect={onSelect}
+        />
       </div>
       {menu !== null && (
         <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
@@ -336,6 +363,6 @@ function Explorer({ workspaceId }: { workspaceId: string }) {
   )
 }
 
-export function FileTree({ workspaceId }: { workspaceId: string }) {
-  return <Explorer key={workspaceId} workspaceId={workspaceId} />
+export function FileTree(props: FileTreeProps) {
+  return <Explorer key={props.workspaceId} {...props} />
 }

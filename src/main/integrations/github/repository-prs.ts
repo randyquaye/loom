@@ -1,8 +1,9 @@
 import { z } from 'zod'
-import type { PullRequestDetail } from '../../../shared/ipc-contract'
+import type { PullRequestDetail, PullRequestReview } from '../../../shared/ipc-contract'
 import type { RepositoryPullRequest } from '../../../shared/workspace-prs'
 import { ghExec, type GhExec } from './gh'
 import { parsePrDetailList } from './prs'
+import { readPullRequestReview } from './review'
 import type { GithubRepoRef } from './repo-ref'
 
 interface Entry<T> {
@@ -79,6 +80,7 @@ const restPr = z.object({
 /** One index per repository AND credential owner, shared by the sidebar and workspace panel. */
 export function createRepositoryPrCache(now: () => number = Date.now) {
   const indexes = requestCache<RepositoryPullRequest[]>(now)
+  const reviews = requestCache<PullRequestReview>(now)
   const details = requestCache<PullRequestDetail>(now)
   const key = (ref: GithubRepoRef, scope: string, exec: GhExec) =>
     JSON.stringify([scope, exec.cacheKey ?? 'machine', ref.owner.toLowerCase(), ref.repo.toLowerCase()])
@@ -120,6 +122,15 @@ export function createRepositoryPrCache(now: () => number = Date.now) {
           const nextEtag = headers.match(/^etag:\s*(.+)$/im)?.[1]?.trim()
           return nextEtag ? { value, etag: nextEtag } : { value }
         },
+        force
+      )
+    },
+    review(ref: GithubRepoRef, number: number, scope: string, exec: GhExec = ghExec, force = false) {
+      return reviews(
+        `${key(ref, scope, exec)}:${number}`,
+        async () => ({
+          value: await readPullRequestReview(ref, number, exec)
+        }),
         force
       )
     },
