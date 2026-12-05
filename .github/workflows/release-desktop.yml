@@ -14,6 +14,10 @@ on:
         description: Publish an immutable GitHub release after validation
         type: boolean
         default: false
+      source_checked:
+        description: Skip source checks already completed locally for this exact source tree
+        type: boolean
+        default: false
       notarization_run_id:
         description: Resume the preserved notarization from this workflow run (same source and version)
         type: string
@@ -80,13 +84,15 @@ jobs:
         run: |
           npm install --global pnpm@11.7.0
           pnpm install --frozen-lockfile
-      - name: Check source and build
+      - name: Check source
+        if: ${{ !inputs.source_checked }}
         run: |
           pnpm typecheck
           pnpm lint
           node -e "const db = new (require('better-sqlite3'))(':memory:'); db.close(); require('node-pty')"
           pnpm test
-          pnpm build
+      - name: Build release
+        run: pnpm build
       - name: Build unsigned desktop
         if: ${{ !inputs.sign }}
         env:

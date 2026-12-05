@@ -1,10 +1,11 @@
 import type { Migration } from './index'
 
-export const m024: Migration = {
-  name: '024_reviews',
+export const m025: Migration = {
+  name: '025_reviews',
   up(db) {
+    // Prototype databases recorded 024_reviews; adopt their table and rows unchanged.
     db.exec(`
-      CREATE TABLE reviews (
+      CREATE TABLE IF NOT EXISTS reviews (
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
         session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -19,8 +20,8 @@ export const m024: Migration = {
         end_seq INTEGER,
         error TEXT
       );
-      CREATE UNIQUE INDEX reviews_active_workspace ON reviews(workspace_id) WHERE status='recording';
-      CREATE INDEX reviews_workspace ON reviews(workspace_id, started_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS reviews_active_workspace ON reviews(workspace_id) WHERE status='recording';
+      CREATE INDEX IF NOT EXISTS reviews_workspace ON reviews(workspace_id, started_at);
     `)
   }
 }

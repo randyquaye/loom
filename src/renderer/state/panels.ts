@@ -62,11 +62,12 @@ interface PanelsState {
   sidebarW: number
   rightW: number
   viewportW: number
-  /** Whether the right pane is in the grid (workspace route only). */
+  /** Whether the docked side panels take space in the grid. */
+  withLeft: boolean
   withRight: boolean
   setSidebarW(w: number): void
   setRightW(w: number): void
-  setWithRight(on: boolean): void
+  setColumns(withLeft: boolean, withRight: boolean): void
   /** Sidebar / side-panel visibility on workspace routes, persisted per machine. */
   leftHidden: boolean
   rightHidden: boolean
@@ -94,13 +95,13 @@ interface PanelsState {
 export function inspectorHidesRight(
   s: Pick<
     PanelsState,
-    'inspectorParentId' | 'inspectorRightFor' | 'viewportW' | 'leftHidden' | 'sidebarW' | 'rightW'
+    'inspectorParentId' | 'inspectorRightFor' | 'viewportW' | 'withLeft' | 'sidebarW' | 'rightW'
   >
 ): boolean {
   return (
     s.inspectorParentId !== null &&
     s.inspectorRightFor !== s.inspectorParentId &&
-    s.viewportW - (s.leftHidden ? 0 : s.sidebarW + SPLITTER_W) - s.rightW - SPLITTER_W < INSPECTOR_MIN
+    s.viewportW - (s.withLeft ? s.sidebarW + SPLITTER_W : 0) - s.rightW - SPLITTER_W < INSPECTOR_MIN
   )
 }
 
@@ -109,6 +110,7 @@ export const usePanels = create<PanelsState>((set, get) => ({
   sidebarW: stored(SIDEBAR_KEY, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX),
   rightW: stored(RIGHT_KEY, RIGHT_DEFAULT, RIGHT_MIN, RIGHT_MAX),
   viewportW: window.innerWidth,
+  withLeft: true,
   withRight: false,
   leftHidden: storedFlag(LEFT_HIDDEN_KEY),
   rightHidden: storedFlag(RIGHT_HIDDEN_KEY),
@@ -122,15 +124,14 @@ export const usePanels = create<PanelsState>((set, get) => ({
   termCollapsed: storedFlag(TERM_COLLAPSED_KEY),
   setSidebarW: (w) => set({ sidebarW: clamp(Math.round(w), SIDEBAR_MIN, sidebarMax(get())) }),
   setRightW: (w) => set({ rightW: clamp(Math.round(w), RIGHT_MIN, rightMax(get())) }),
-  setWithRight: (withRight) => {
-    if (withRight === get().withRight) return
-    set({ withRight })
+  setColumns: (withLeft, withRight) => {
+    if (withLeft === get().withLeft && withRight === get().withRight) return
+    set({ withLeft, withRight })
     get().fit()
   },
   setLeftHidden: (on) => {
     set({ leftHidden: on })
     localStorage.setItem(LEFT_HIDDEN_KEY, on ? '1' : '0')
-    get().fit()
   },
   setRightHidden: (on) => {
     set({ rightHidden: on })

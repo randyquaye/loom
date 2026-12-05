@@ -136,7 +136,7 @@
 .pr-overview-pane[hidden],
 .pr-code-layout[hidden],
 .workspace-review-tabs[hidden],
-.rightpane[data-pr-review='true'] > .term-panel,
-.rightpane[data-pr-review='true'] > .splitter-y {
+.rightpane[data-pr-review='true'] .term-panel,
+.rightpane[data-pr-review='true'] .splitter-y {
   display: none;
 }

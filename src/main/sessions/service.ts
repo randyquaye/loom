@@ -9,7 +9,12 @@ import {
   type SessionMessageOrigin
 } from '../../shared/events'
 import { openTurn } from '../../shared/turn-state'
-import { questionAnswerText, validateQuestionAnswers, visibleQuestionAnswers } from '../../shared/questions'
+import {
+  PRIVATE_ENV_REQUEST_PREFIX,
+  questionAnswerText,
+  validateQuestionAnswers,
+  visibleQuestionAnswers
+} from '../../shared/questions'
 import {
   type QueuedMessage,
   type SessionActivity,
@@ -45,6 +50,7 @@ import {
 } from '../db/repos/workspaces'
 import { readInstructionOverlay } from '../instructions/files'
 import { composeInstructions, composeLegacyInstructions } from '../instructions/compose'
+import { COORDINATOR_INSTRUCTIONS } from '../instructions/coordinator'
 import { migrateProjectInstructions } from '../instructions/migrate-general'
 import { retireWorkspaceAgentsDoc } from '../instructions/legacy-agents'
 import { assertRuntimeRunning, runtimeFor } from '../runtime'
@@ -60,7 +66,8 @@ import { eventsToMarkdown } from '../export/markdown'
 import {
   prepareWorktreeTool,
   WORKTREE_TOOL_INSTRUCTIONS,
-  MESSAGE_TOOL_INSTRUCTIONS
+  MESSAGE_TOOL_INSTRUCTIONS,
+  PRIVATE_ENV_TOOL_INSTRUCTIONS
 } from '../workspace/worktree-tool'
 import type { SessionMessaging } from './messaging'
 import type { SessionSubagents } from './subagents'
@@ -387,7 +394,12 @@ function recordEvent(db: Database.Database, sessionId: string, event: AgentEvent
   return { sessionId, seq: seqRow.next, event: stamped, ...(unread === undefined ? {} : { unread }) }
 }
 
-function appendEvent(db: Database.Database, sessionId: string, event: AgentEvent, messageId?: string): void {
+export function appendEvent(
+  db: Database.Database,
+  sessionId: string,
+  event: AgentEvent,
+  messageId?: string
+): void {
   if (!databaseIsLive(db)) return
   const push = db.transaction(() => {
     const recorded = recordEvent(db, sessionId, event)
@@ -1185,11 +1197,10 @@ async function sendPreparedTurn(
           project_id: string
         }
       | undefined
+    const botOwner =
+      gate.ownerId !== null &&
+      db.prepare("SELECT 1 FROM org_members WHERE user_id=? AND kind='bot'").get(gate.ownerId) !== undefined
     if (wsRow !== undefined) {
-      const botOwner =
-        wsRow.owner_id !== null &&
-        db.prepare("SELECT 1 FROM org_members WHERE user_id=? AND kind='bot'").get(wsRow.owner_id) !==
-          undefined
       // Bot metadata was prepared before repository code started; never follow later context mutations.
       const parentWorkspace =
         row.parent_session_id === null
@@ -1241,12 +1252,17 @@ async function sendPreparedTurn(
         row.instruction_snapshot ||
         (await instructionPrompt(db, row.workspace_id, row.backend === 'gemini' || row.backend === 'qwen'))
       let systemPromptAppend = baseInstructions
+      const coordinatorInstructions =
+        gate.coordinatorSessions && row.parent_session_id === null && !botOwner
+          ? `\n\n${COORDINATOR_INSTRUCTIONS}`
+          : ''
+      const instructionLimit = MAX_SESSION_INSTRUCTION_CHARS - coordinatorInstructions.length
       const subagentEnv = sessionSubagents?.environment(sessionId) ?? {}
       const subagentInstructions = sessionSubagents?.instructions(sessionId) ?? ''
       if (row.parent_session_id !== null && (!subagentEnv.LOOM_SUBAGENT_TOKEN || !subagentInstructions))
         throw new Error('Owned subagent control is unavailable')
       if (!current()) return
-      if (systemPromptAppend.length > MAX_SESSION_INSTRUCTION_CHARS) {
+      if (systemPromptAppend.length > instructionLimit) {
         throw new Error(
           `Combined session instructions exceed ${MAX_SESSION_INSTRUCTION_CHARS} characters. ` +
             'Shorten the instance or project instructions before retrying.'
@@ -1269,16 +1285,13 @@ async function sendPreparedTurn(
           env
         )
         const advertised = `${baseInstructions}\n\n${WORKTREE_TOOL_INSTRUCTIONS}`
-        if (
-          !baseInstructions.includes(WORKTREE_TOOL_INSTRUCTIONS) &&
-          advertised.length <= MAX_SESSION_INSTRUCTION_CHARS
-        )
+        if (!baseInstructions.includes(WORKTREE_TOOL_INSTRUCTIONS) && advertised.length <= instructionLimit)
           systemPromptAppend = advertised
         if (subagentInstructions !== '') {
           const withSubagents = systemPromptAppend.includes(subagentInstructions)
             ? systemPromptAppend
             : `${systemPromptAppend}\n\n${subagentInstructions}`
-          if (withSubagents.length <= MAX_SESSION_INSTRUCTION_CHARS) {
+          if (withSubagents.length <= instructionLimit) {
             systemPromptAppend = withSubagents
             env = { ...env, ...subagentEnv }
           } else if (row.parent_session_id !== null)
@@ -1288,7 +1301,7 @@ async function sendPreparedTurn(
           const withMessaging = systemPromptAppend.includes(MESSAGE_TOOL_INSTRUCTIONS)
             ? systemPromptAppend
             : `${systemPromptAppend}\n\n${MESSAGE_TOOL_INSTRUCTIONS}`
-          if (withMessaging.length <= MAX_SESSION_INSTRUCTION_CHARS) {
+          if (withMessaging.length <= instructionLimit) {
             systemPromptAppend = withMessaging
             env = { ...env, ...messagingEnv }
           }
@@ -1308,6 +1321,13 @@ async function sendPreparedTurn(
           sessionId
         )
       }
+      // Owned subagents inherit the base snapshot. The coordinator role belongs to this session.
+      systemPromptAppend += coordinatorInstructions
+      if (
+        env.LOOM_MESSAGE_TOKEN !== undefined &&
+        systemPromptAppend.length + PRIVATE_ENV_TOOL_INSTRUCTIONS.length + 2 <= MAX_SESSION_INSTRUCTION_CHARS
+      )
+        systemPromptAppend += `\n\n${PRIVATE_ENV_TOOL_INSTRUCTIONS}`
       if (row.instruction_snapshot !== null)
         db.prepare('UPDATE sessions SET runtime_instruction_snapshot=? WHERE id=?').run(
           systemPromptAppend,
@@ -1523,6 +1543,22 @@ export async function answerQuestion(
   actorId?: string
 ): Promise<void> {
   assertHumanSession(db, sessionId)
+  if (answer.requestId.startsWith(PRIVATE_ENV_REQUEST_PREFIX)) {
+    if (sessionMessaging === null) throw new Error('Private value request has expired')
+    assertSessionTurnAllowed(db, sessionId, actorId)
+    const name = sessionMessaging.answerPrivateValue(sessionId, answer)
+    sendDetached(
+      db,
+      sessionId,
+      {
+        text: `Loom: Private variable ${name} is ready. Use loom secret run.`,
+        images: [],
+        ...(actorId === undefined ? {} : { actorId })
+      },
+      'private-value.ready'
+    )
+    return
+  }
   if (await sessionSubagents?.answerFromParent(sessionId, answer)) return
   return answerSessionQuestion(db, sessionId, answer, actorId)
 }

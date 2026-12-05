@@ -1,7 +1,6 @@
 import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { migrate } from '../src/main/db/migrations'
-import { m024 } from '../src/main/db/migrations/024_reviews'
 import { createReviewService } from '../src/main/review/service'
 
 const git = vi.hoisted(() => ({
@@ -38,7 +37,6 @@ beforeEach(() => {
   db = new Database(':memory:')
   db.pragma('foreign_keys = ON')
   migrate(db)
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='reviews'").get()) m024.up(db)
   db.prepare('INSERT INTO projects(id,name,repo_path,created_at) VALUES(?,?,?,?)').run(
     'p',
     'project',

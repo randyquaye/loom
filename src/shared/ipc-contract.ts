@@ -77,6 +77,7 @@ export interface WorkspaceRow {
   runtime: WorkspaceRuntimeKind
   /** The user a workspace on a runner belongs to; null on this Mac, where there is one user. */
   ownerId: string | null
+  coordinatorSessions?: boolean
   /** Set by the desktop on a workspace a runner owns; absent on one that lives on this Mac. */
   cloud?: true
   /** Explicit permissions for a shared bot workspace; omitted for personal workspaces. */
@@ -511,6 +512,7 @@ export interface IpcContract {
       baseRef: string | null
       cloud: boolean
       modes?: AgentModes | undefined
+      coordinatorSessions?: boolean | undefined
     }
     out: WorkspaceRow
   }
@@ -795,7 +797,8 @@ export const ipcSchemas = {
     name: workspaceName,
     baseRef: z.string().min(1).max(200).nullable(),
     cloud: z.boolean().default(false),
-    modes: z.object({ claude: z.enum(CLAUDE_MODES), codex: z.enum(CODEX_MODES) }).optional()
+    modes: z.object({ claude: z.enum(CLAUDE_MODES), codex: z.enum(CODEX_MODES) }).optional(),
+    coordinatorSessions: z.boolean().optional()
   }),
   'workspaces:remove': z.object({ id }),
   'workspaces:setArchived': z.object({ id, archived: z.boolean() }),
@@ -1125,7 +1128,8 @@ export interface LoomApi {
       name: string,
       baseRef?: string | null,
       cloud?: boolean,
-      modes?: AgentModes
+      modes?: AgentModes,
+      coordinatorSessions?: boolean
     ): Promise<WorkspaceRow>
     remove(id: string): Promise<void>
     setArchived(id: string, archived: boolean): Promise<void>

@@ -294,6 +294,60 @@ button:disabled {
   transition: visibility 0s linear var(--dur-1);
 }
 
+.sidebar-slot {
+  display: flex;
+  min-height: 0;
+}
+
+.sidebar-slot > .sidebar {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The edge stays in the collapsed column. The revealed sidebar floats over the grid. */
+.app-shell > .sidebar-slot[data-peek='true'] {
+  position: relative;
+  z-index: 6;
+  width: var(--s-2);
+  overflow: visible;
+  visibility: visible;
+  transition: none;
+}
+
+/* Widen the hover target below the toolbar so the pin button stays clickable. */
+.sidebar-slot[data-peek='true']::before {
+  content: '';
+  position: absolute;
+  inset: 48px auto 0 0;
+  width: 100px;
+}
+
+.sidebar-slot[data-peek='true'] > .sidebar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--sidebar-width);
+  background: var(--panel-solid);
+  box-shadow: var(--shadow-2), var(--edge-highlight);
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(-100%);
+  transition:
+    transform var(--dur-1) var(--ease),
+    visibility 0s linear var(--dur-1);
+}
+
+.sidebar-slot[data-peek='true']:is(
+    :hover,
+    :has(:focus-visible),
+    :has([aria-haspopup='menu'][aria-expanded='true'])
+  )
+  > .sidebar {
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(0);
+  transition-delay: 0s;
+}
+
 /* 8px grid column between panels; the visible grip is a 2px line that lights on hover/drag. */
 .splitter {
   position: relative;

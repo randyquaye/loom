@@ -1,5 +1,11 @@
 /** Optional additions to the stable runner protocol, requested on each connection. */
-export const RUNNER_CAPABILITIES = ['bots.v1', 'subscriptions.v1', 'subagents.v1'] as const
+export const COORDINATOR_SESSIONS_CAPABILITY = 'coordinator-sessions.v1'
+export const RUNNER_CAPABILITIES = [
+  'bots.v1',
+  'subscriptions.v1',
+  'subagents.v1',
+  COORDINATOR_SESSIONS_CAPABILITY
+] as const
 /** Mobile support is additive; existing desktops keep their established capability request. */
 export const MOBILE_CAPABILITY = 'mobile.v1'
 export const SERVER_CAPABILITIES = [...RUNNER_CAPABILITIES, MOBILE_CAPABILITY] as const

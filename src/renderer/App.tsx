@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect } from 'react'
+import { useEffect, useLayoutEffect, useState, type CSSProperties } from 'react'
 import { CommandPalette } from './components/ui/CommandPalette'
 import { ModalHost } from './components/ui/ModalHost'
 import { NotificationCards } from './components/notifications/NotificationCards'
@@ -6,6 +6,7 @@ import { UpdateNotice } from './components/updates/UpdateNotice'
 import { Splitter } from './components/ui/Splitter'
 import { ToastViewport } from './components/ui/Toast'
 import { Sidebar } from './components/sidebar/Sidebar'
+import { WorkspaceTerminals, type WorkspaceTerminalTargets } from './components/terminal/WorkspaceTerminals'
 import { Home } from './routes/Home'
 import { Conversations } from './routes/Conversations'
 import { Notifications } from './routes/Notifications'
@@ -13,6 +14,7 @@ import { Settings } from './routes/Settings'
 import { Workspace } from './routes/Workspace'
 import { watchBotAccess } from './routes/settings/BotsPage'
 import { SIDEBAR_DEFAULT, SIDEBAR_MIN, sidebarMax, rightMax, usePanels } from './state/panels'
+import { usePreferences } from './state/preferences'
 import { useUi } from './state/ui'
 import { useSubagentView } from './state/subagent-view'
 import { useFiles } from './state/files'
@@ -20,16 +22,22 @@ import { useFiles } from './state/files'
 export function App() {
   useEffect(watchBotAccess, [])
   const route = useUi((s) => s.route)
+  const workspaceId = route.name === 'workspace' ? route.workspaceId : null
+  const [pinnedWorkspaceId, setPinnedWorkspaceId] = useState<string | null>(null)
+  if (pinnedWorkspaceId !== null && pinnedWorkspaceId !== workspaceId) setPinnedWorkspaceId(null)
+  const [terminalTargets, setTerminalTargets] = useState<WorkspaceTerminalTargets | null>(null)
   const sidebarW = usePanels((s) => s.sidebarW)
   const savedRightW = usePanels((s) => s.rightW)
   const maxRight = usePanels(rightMax)
   const maxSidebar = usePanels(sidebarMax)
   const setSidebarW = usePanels((s) => s.setSidebarW)
-  const setWithRight = usePanels((s) => s.setWithRight)
+  const setColumns = usePanels((s) => s.setColumns)
   const commit = usePanels((s) => s.commit)
   const leftHidden = usePanels((s) => s.leftHidden)
+  const setLeftHidden = usePanels((s) => s.setLeftHidden)
   const rightHidden = usePanels((s) => s.rightHidden)
-  const { child, parentId, autoHideRight } = useSubagentView()
+  const autoHideSidebar = usePreferences((s) => s.autoHideSidebar)
+  const isWorkspace = workspaceId !== null
   const workspacePane = useUi((s) => s.workspacePane)
   const reviewing = useFiles(
     (s) =>
@@ -44,21 +52,27 @@ export function App() {
       state.viewerModeByWorkspace[route.workspaceId] === 'pull-request'
   )
   const rightW = viewingPr ? Math.min(savedRightW, maxRight) : savedRightW
+  const withLeft =
+    !isWorkspace || (!viewingPr && (autoHideSidebar ? pinnedWorkspaceId === workspaceId : !leftHidden))
+  const peekSidebar = autoHideSidebar && !withLeft && !viewingPr
+  const { child, parentId, autoHideRight } = useSubagentView(withLeft)
   useLayoutEffect(() => {
     usePanels.getState().setInspectorParentId(child && workspacePane === 'chat' ? (parentId ?? null) : null)
   }, [child, parentId, workspacePane])
   useEffect(() => {
     if (!child) usePanels.getState().setInspectorRightFor(null)
   }, [child])
-  // The sidebars hide only on workspace routes: everywhere else the sidebar is the navigation.
-  const isWorkspace = route.name === 'workspace'
-  const withLeft = !(isWorkspace && (leftHidden || viewingPr))
   const withRight = isWorkspace && (viewingPr || (!rightHidden && !autoHideRight && !reviewing))
 
-  // The right pane joins the grid on workspace routes; re-clamp so the center keeps its minimum.
+  // Re-clamp the docked panels when space opens up or closes in the workspace.
   useEffect(() => {
-    if (!viewingPr) setWithRight(withRight)
-  }, [withRight, viewingPr, setWithRight])
+    if (!viewingPr) setColumns(withLeft, withRight)
+  }, [withLeft, withRight, viewingPr, setColumns])
+
+  function toggleSidebar() {
+    if (autoHideSidebar) setPinnedWorkspaceId(withLeft ? null : workspaceId)
+    else setLeftHidden(withLeft)
+  }
 
   // ⌘N is the sidebar's New: the prompt-first workspace modal. Ignored while any modal is open,
   // so the shortcut never remounts (and drops the prompt of) the modal being typed in.
@@ -94,7 +108,13 @@ export function App() {
         data-right-hidden={withRight ? 'false' : 'true'}
         style={{ gridTemplateColumns: columns }}
       >
-        <Sidebar />
+        <div
+          className="sidebar-slot"
+          data-peek={peekSidebar}
+          style={peekSidebar ? ({ '--sidebar-width': `${sidebarW}px` } as CSSProperties) : undefined}
+        >
+          <Sidebar />
+        </div>
         <Splitter
           label="Resize sidebar"
           panel="before"
@@ -109,8 +129,22 @@ export function App() {
         {route.name === 'conversations' && <Conversations />}
         {route.name === 'notifications' && <Notifications />}
         {route.name === 'settings' && <Settings />}
-        {route.name === 'workspace' && <Workspace workspaceId={route.workspaceId} />}
+        {route.name === 'workspace' && (
+          <Workspace
+            workspaceId={route.workspaceId}
+            sidebarHidden={!withLeft}
+            onToggleSidebar={toggleSidebar}
+            setTerminalTargets={setTerminalTargets}
+          />
+        )}
       </div>
+      <WorkspaceTerminals
+        targets={
+          route.name === 'workspace' && route.workspaceId === terminalTargets?.workspaceId
+            ? terminalTargets
+            : null
+        }
+      />
       <ModalHost />
       <CommandPalette />
       <div className="corner-stack">

@@ -22,7 +22,8 @@ import { m020 } from './020_subscriptions'
 import { m021 } from './021_workspace_branches'
 import { m022 } from './022_peer_messages'
 import { m023 } from './023_subagent_sessions'
-import { m024 } from './024_reviews'
+import { m024 } from './024_coordinator_sessions'
+import { m025 } from './025_reviews'
 
 export interface Migration {
   name: string
@@ -53,7 +54,8 @@ const migrations: Migration[] = [
   m021,
   m022,
   m023,
-  m024
+  m024,
+  m025
 ]
 
 export function migrate(db: Database.Database): void {

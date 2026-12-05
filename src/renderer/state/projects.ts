@@ -20,7 +20,8 @@ interface ProjectsState {
     projectId: string,
     name: string,
     baseRef?: string | null,
-    cloud?: boolean
+    cloud?: boolean,
+    coordinatorSessions?: boolean
   ): Promise<WorkspaceRow>
   removeWorkspace(id: string): Promise<void>
   /** Main deletes every workspace (worktree and branch) first; the list is then reloaded. */
@@ -67,10 +68,17 @@ export const useProjects = create<ProjectsState>((set, get) => ({
     await get().loadWorkspaces(project.id)
   },
 
-  async addWorkspace(projectId, name, baseRef = null, cloud = false) {
+  async addWorkspace(projectId, name, baseRef = null, cloud = false, coordinatorSessions = false) {
     // A cloud workspace is stamped with the agent modes chosen in Preferences at this moment.
     const modes = cloud ? usePreferences.getState().agentModes : undefined
-    const workspace = await window.loom.workspaces.add(projectId, name, baseRef, cloud, modes)
+    const workspace = await window.loom.workspaces.add(
+      projectId,
+      name,
+      baseRef,
+      cloud,
+      modes,
+      coordinatorSessions
+    )
     set({
       workspacesByProject: {
         ...get().workspacesByProject,

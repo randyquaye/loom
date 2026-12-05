@@ -1,12 +1,15 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
-import type { SessionMessageOrigin } from '../../shared/events'
+import type { QuestionAnswer, SessionMessageOrigin } from '../../shared/events'
+import { PRIVATE_ENV_REQUEST_PREFIX } from '../../shared/questions'
+import { openTurn } from '../../shared/turn-state'
+import { assertEnvName } from '../env/vars'
 import { beginDelivery } from './deliveries'
-import type { PreparedTurn } from './service'
+import { appendEvent, sessionEvents, type PreparedTurn } from './service'
 
 const MAX_TEXT_BYTES = 16 * 1024
 const MAX_EXCHANGE_MESSAGES = 8
@@ -22,6 +25,21 @@ const messageInput = z
       .refine((text) => text.trim() !== '' && Buffer.byteLength(text) <= MAX_TEXT_BYTES)
   })
   .refine((input) => (input.to === undefined) !== (input.replyTo === undefined))
+
+const secretInput = z.discriminatedUnion('operation', [
+  z.strictObject({
+    operation: z.literal('secret.request'),
+    name: z.string().max(128),
+    purpose: z.string().trim().min(1).max(500)
+  }),
+  z.strictObject({ operation: z.literal('secret.read'), name: z.string().max(128) })
+])
+
+interface PrivateValue {
+  requestId: string
+  turnId: string
+  value?: string
+}
 
 interface Endpoint {
   id: string
@@ -59,6 +77,7 @@ interface Options {
 export function createSessionMessaging(options: Options) {
   const { db } = options
   const credentials = new Map<string, string>()
+  const privateValues = new Map<string, Map<string, PrivateValue>>()
   const endpointQuery = db.prepare(`
     SELECT s.id, s.title, s.backend, s.closed_at AS closedAt,
       w.id AS workspaceId, w.owner_id AS ownerId, w.name AS workspace,
@@ -70,6 +89,7 @@ export function createSessionMessaging(options: Options) {
     JOIN accepted_messages a ON a.id=p.id WHERE p.id=?`)
   function revoke(sessionId: string): void {
     for (const [token, id] of credentials) if (id === sessionId) credentials.delete(token)
+    privateValues.delete(sessionId)
   }
   function endpoint(id: string, available: boolean): Endpoint {
     const row = endpointQuery.get(id) as Endpoint | undefined
@@ -85,6 +105,38 @@ export function createSessionMessaging(options: Options) {
     )
       throw new HTTPException(403, { message: 'Session is unavailable for messaging' })
     return row
+  }
+  function secret(sessionId: string, input: z.infer<typeof secretInput>) {
+    endpoint(sessionId, true)
+    if (!options.active(sessionId))
+      throw new HTTPException(403, { message: 'Use private values from an active agent turn' })
+    const { name } = input
+    try {
+      assertEnvName(name)
+    } catch {
+      throw new HTTPException(400, { message: 'Expected an unreserved environment variable name' })
+    }
+    const values = privateValues.get(sessionId) ?? new Map<string, PrivateValue>()
+    const saved = values.get(name)
+    if (input.operation === 'secret.read') {
+      if (saved?.value === undefined)
+        throw new HTTPException(409, { message: 'Private value is unavailable. Request it first.' })
+      return { value: saved.value }
+    }
+    if (saved !== undefined) return { state: saved.value === undefined ? 'pending' : 'ready' }
+    const turn = openTurn(sessionEvents(db, sessionId))
+    if (turn === undefined) throw new HTTPException(409, { message: 'No open turn' })
+    const requestId = PRIVATE_ENV_REQUEST_PREFIX + randomUUID()
+    values.set(name, { requestId, turnId: turn.turnId })
+    privateValues.set(sessionId, values)
+    appendEvent(db, sessionId, {
+      type: 'question.requested',
+      requestId,
+      turnId: turn.turnId,
+      blocking: false,
+      questions: [{ id: name, header: name, question: input.purpose, isOther: true, isSecret: true }]
+    })
+    return { state: 'pending' }
   }
   function pair(from: string, to: string, owner?: string | null) {
     const source = endpoint(from, false)
@@ -217,7 +269,13 @@ export function createSessionMessaging(options: Options) {
       onError: (c) => c.json({ error: 'Message is too large' }, 413)
     }),
     async (c) => {
-      const parsed = messageInput.safeParse(await c.req.json().catch(() => null))
+      const body: unknown = await c.req.json().catch(() => null)
+      const privateRequest = secretInput.safeParse(body)
+      if (privateRequest.success) {
+        c.header('Cache-Control', 'no-store')
+        return c.json(secret(c.get('sender'), privateRequest.data))
+      }
+      const parsed = messageInput.safeParse(body)
       if (!parsed.success)
         return c.json({ error: 'Expected an ID, text, and exactly one recipient or reply target' }, 400)
       return c.json(send(c.get('sender'), parsed.data))
@@ -226,6 +284,31 @@ export function createSessionMessaging(options: Options) {
 
   return {
     routes,
+    answerPrivateValue(sessionId: string, answer: QuestionAnswer): string {
+      const match = [...(privateValues.get(sessionId) ?? [])].find(
+        ([, saved]) => saved.requestId === answer.requestId
+      )
+      if (match === undefined) throw new Error('Private value request has expired')
+      const [name, saved] = match
+      const values = answer.answers[name]
+      const value = values?.[0]
+      if (saved.value !== undefined) throw new Error('Private value was already provided')
+      if (
+        Object.keys(answer.answers).length !== 1 ||
+        values?.length !== 1 ||
+        !value?.trim() ||
+        value.includes('\0') ||
+        Buffer.byteLength(value) > 16 * 1024
+      )
+        throw new Error('Invalid private value')
+      appendEvent(db, sessionId, {
+        type: 'question.resolved',
+        turnId: saved.turnId,
+        requestId: saved.requestId
+      })
+      saved.value = value
+      return name
+    },
     environment(sessionId: string): Record<string, string> {
       const url = options.url(sessionId)
       if (url === undefined) return {}

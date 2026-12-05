@@ -7,7 +7,6 @@ import type { TerminalInfo } from '../../../shared/ipc-contract'
 import { Splitter } from '../ui/Splitter'
 import { useToasts } from '../ui/Toast'
 import { TERM_DEFAULT, TERM_MIN, termMax, usePanels } from '../../state/panels'
-import { useProjects } from '../../state/projects'
 import { useUi } from '../../state/ui'
 import { clampInWindow, WINDOW_EDGE } from '../ui/anchor'
 import '../panels/panels.css'
@@ -23,17 +22,21 @@ const FIRST_TAB: Tab = { key: 1, label: 'shell 1' }
 
 const LABEL_MAX = 24
 
-interface XtermPaneProps {
-  workspaceId: string
+export interface TerminalTargets {
+  dock: HTMLElement | null
   centerTabs: HTMLDivElement | null
   centerBody: HTMLDivElement | null
+}
+
+interface XtermPaneProps extends TerminalTargets {
+  workspaceId: string
+  cloud?: boolean
 }
 
 /**
  * Tabbed terminal pane for one workspace, with a row splitter above it that sets its height and
  * a toggle that collapses it to the tab bar. Every tab owns a live PTY and xterm instance for its
- * whole lifetime; inactive and collapsed tabs stay mounted but hidden. Switching `workspaceId`
- * tears down every tab and starts over with a single shell.
+ * whole lifetime. A detached local pane keeps its tabs and continues processing terminal output.
  * Individual tabs can move into the middle panel without remounting their shell hosts.
  *
  * A cloud workspace's terminals live on the runner and outlive this pane: opening it shows
@@ -43,23 +46,18 @@ export function XtermPane(props: XtermPaneProps) {
   return <TerminalTabs key={props.workspaceId} {...props} />
 }
 
-function TerminalTabs({ workspaceId, centerTabs, centerBody }: XtermPaneProps) {
+function TerminalTabs({ workspaceId, cloud = false, dock, centerTabs, centerBody }: XtermPaneProps) {
   const baseId = useId()
   const push = useToasts((s) => s.push)
   // Labels keep counting up so `shell 2` stays `shell 2` after `shell 1` closes.
   const nextKey = useRef(2)
-  const cloud = useProjects((s) =>
-    Object.values(s.workspacesByProject).some((rows) =>
-      rows.some((row) => row.id === workspaceId && row.cloud === true)
-    )
-  )
   // A cloud pane has no tabs until it knows which terminals are already running.
   const [tabs, setTabs] = useState<Tab[]>(cloud ? [] : [FIRST_TAB])
   const [activeKey, setActiveKey] = useState(1)
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set())
   const [centerKey, setCenterKey] = useState(1)
   const [dockBody, setDockBody] = useState<HTMLDivElement | null>(null)
-  const centerShown = useUi((s) => s.workspacePane === 'terminal')
+  const centerShown = useUi((s) => dock !== null && s.workspacePane === 'terminal')
   const dockTabs = tabs.filter((tab) => !expanded.has(tab.key))
   const dockKey = dockTabs.find((tab) => tab.key === activeKey)?.key ?? dockTabs[0]?.key
   const actionKey = centerShown ? centerKey : (dockKey ?? activeKey)
@@ -68,7 +66,6 @@ function TerminalTabs({ workspaceId, centerTabs, centerBody }: XtermPaneProps) {
   const [withSelection, setWithSelection] = useState<ReadonlySet<number>>(new Set())
   const [labels, setLabels] = useState<ReadonlyMap<number, string>>(new Map())
   const [renaming, setRenaming] = useState<number | null>(null)
-  const panelRef = useRef<HTMLDivElement>(null)
   const termH = usePanels((s) => s.termH)
   const maxTerm = usePanels(termMax)
   const setTermH = usePanels((s) => s.setTermH)
@@ -94,21 +91,25 @@ function TerminalTabs({ workspaceId, centerTabs, centerBody }: XtermPaneProps) {
 
   useEffect(
     () => () => {
-      if (useUi.getState().workspacePane === 'terminal') useUi.setState({ workspacePane: 'chat' })
+      const { route, workspacePane } = useUi.getState()
+      if (route.name === 'workspace' && route.workspaceId === workspaceId && workspacePane === 'terminal')
+        useUi.setState({ workspacePane: 'chat' })
     },
-    []
+    [workspaceId]
   )
 
   // The right pane's height bounds the terminal's; the store re-clamps it whenever this changes.
   useEffect(() => {
-    const pane = panelRef.current?.parentElement
-    if (pane === null || pane === undefined) return
-    const measure = () => setPaneH(pane.clientHeight)
+    if (dock === null) {
+      setRenaming(null)
+      return
+    }
+    const measure = () => setPaneH(dock.clientHeight)
     measure()
     const observer = new ResizeObserver(measure)
-    observer.observe(pane)
+    observer.observe(dock)
     return () => observer.disconnect()
-  }, [setPaneH])
+  }, [dock, setPaneH])
 
   useEffect(() => {
     if (!cloud) return
@@ -275,7 +276,6 @@ function TerminalTabs({ workspaceId, centerTabs, centerBody }: XtermPaneProps) {
         />
       )}
       <div
-        ref={panelRef}
         className="term-panel"
         data-collapsed={dockCollapsed}
         style={dockCollapsed ? undefined : { height: termH }}
@@ -411,7 +411,7 @@ function TerminalTabs({ workspaceId, centerTabs, centerBody }: XtermPaneProps) {
               attach={tab.attach}
               detached={cloud}
               active={tab.key === (expanded.has(tab.key) ? centerKey : dockKey)}
-              shown={expanded.has(tab.key) ? centerShown : !dockCollapsed}
+              shown={dock !== null && (expanded.has(tab.key) ? centerShown : !dockCollapsed)}
               target={expanded.has(tab.key) ? centerBody : dockBody}
               onTerminal={register}
               onPty={trackPty}
@@ -419,7 +419,7 @@ function TerminalTabs({ workspaceId, centerTabs, centerBody }: XtermPaneProps) {
             />
           ))}
         </div>
-        {renamingTab !== undefined && (
+        {dock !== null && renamingTab !== undefined && (
           <RenamePopover
             key={renamingTab.key}
             anchorId={`${baseId}-tab-${renamingTab.key}`}
@@ -568,8 +568,7 @@ function ShellHost(props: ShellHostProps) {
     term.loadAddon(fit)
     term.open(host)
 
-    // A hidden host measures 0x0 and FitAddon would shrink the terminal to its minimum; skip
-    // until it is visible again (the observer fires on show, and so does the active effect).
+    // Leave the terminal at its last size when the host is hidden.
     const refit = () => {
       if (disposed || host.clientWidth === 0 || host.clientHeight === 0) return
       fit.fit()
@@ -579,9 +578,6 @@ function ShellHost(props: ShellHostProps) {
     }
     fitRef.current = refit
     refit()
-    const observer = new ResizeObserver(refit)
-    observer.observe(host)
-    cleanups.push(() => observer.disconnect())
 
     void (async () => {
       let id: string
@@ -645,12 +641,19 @@ function ShellHost(props: ShellHostProps) {
   // Refit once laid out again, on tab switch and on expand, so it never comes back at the size
   // it had (or the minimum it skipped to) while hidden.
   useEffect(() => {
-    if (!active || !shown) return
+    const host = hostRef.current
+    const refit = fitRef.current
+    if (!active || !shown || host === null || refit === null) return
+    const observer = new ResizeObserver(refit)
+    observer.observe(host)
     const frame = requestAnimationFrame(() => {
-      fitRef.current?.()
-      hostRef.current?.querySelector('textarea')?.focus()
+      refit()
+      host.querySelector('textarea')?.focus()
     })
-    return () => cancelAnimationFrame(frame)
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+    }
   }, [active, shown, props.target])
 
   return createPortal(

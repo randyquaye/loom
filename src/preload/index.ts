@@ -132,8 +132,15 @@ const api: LoomApi = {
     start: (workspaceId) => invoke('workspaces:start', { workspaceId }),
     stop: (workspaceId) => invoke('workspaces:stop', { workspaceId }),
     list: (projectId) => invoke('workspaces:list', { projectId }),
-    add: (projectId, name, baseRef, cloud, modes) =>
-      invoke('workspaces:add', { projectId, name, baseRef: baseRef ?? null, cloud: cloud ?? false, modes }),
+    add: (projectId, name, baseRef, cloud, modes, coordinatorSessions) =>
+      invoke('workspaces:add', {
+        projectId,
+        name,
+        baseRef: baseRef ?? null,
+        cloud: cloud ?? false,
+        modes,
+        coordinatorSessions
+      }),
     remove: (id) => invoke('workspaces:remove', { id }),
     setArchived: (id, archived) => invoke('workspaces:setArchived', { id, archived }),
     scripts: (workspaceId) => invoke('workspaces:scripts', { workspaceId }),
