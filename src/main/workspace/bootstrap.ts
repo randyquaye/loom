@@ -42,6 +42,7 @@ import {
 } from '../git/worktree'
 import { copyWorkspaceFiles, resolveIncludeGlobs } from './copyfiles'
 import { assertValidWorkspaceName, WorkspaceNameError } from './name'
+import { createReviewService } from '../review/service'
 
 const SETUP_MAX_BYTES = 8 * 1024 * 1024
 
@@ -491,15 +492,20 @@ export async function removeWorkspace({
   workspace,
   dataRoot
 }: RemoveWorkspaceInput): Promise<void> {
-  removalSink?.(workspace.id)
-  const profileFolders = botWorkspaceProfileFolders(db, workspace, dataRoot)
-  // The container goes first: its processes still hold files in the folder being deleted.
-  await discardRuntime(workspace)
-  if (workspace.checkout === 'clone') await removeClone(workspace.worktreePath, dataRoot)
-  else await removeWorktree(repoPath, workspace.worktreePath, workspace.branch)
-  await removeRuntimeStorage(workspace, dataRoot)
-  for (const folder of profileFolders) await rm(folder, { recursive: true, force: true })
-  deleteWorkspace(db, workspace.id)
+  const releaseReview = await createReviewService(db).prepareWorkspaceRemoval(workspace.id)
+  try {
+    removalSink?.(workspace.id)
+    const profileFolders = botWorkspaceProfileFolders(db, workspace, dataRoot)
+    // The container goes first: its processes still hold files in the folder being deleted.
+    await discardRuntime(workspace)
+    if (workspace.checkout === 'clone') await removeClone(workspace.worktreePath, dataRoot)
+    else await removeWorktree(repoPath, workspace.worktreePath, workspace.branch)
+    await removeRuntimeStorage(workspace, dataRoot)
+    for (const folder of profileFolders) await rm(folder, { recursive: true, force: true })
+    deleteWorkspace(db, workspace.id)
+  } finally {
+    releaseReview()
+  }
 }
 
 function isUniqueViolation(err: unknown): boolean {

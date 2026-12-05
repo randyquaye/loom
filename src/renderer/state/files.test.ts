@@ -28,6 +28,12 @@ async function fixture() {
       diffCheckpoint: vi.fn(async () => 'checkpoint'),
       status: vi.fn(async () => [])
     },
+    github: {
+      review: vi.fn(async (_workspaceId: string, number: number) => ({
+        kind: 'ok' as const,
+        review: { number, files: [{ path: `pr-${number}.ts` }] }
+      }))
+    },
     lint: { run: vi.fn(async () => []) },
     onWorkspaceState: vi.fn(),
     onSessionEvent: (listener: typeof deliver) => {
@@ -45,6 +51,112 @@ async function fixture() {
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+})
+
+it('keeps a saved review selected when an earlier file diff arrives or files refresh', async () => {
+  const { api, useFiles, useUi } = await fixture()
+  const pending = deferred<string>()
+  api.git.diff.mockImplementationOnce(() => pending.promise)
+  const openingFile = useFiles.getState().openDiff('w1', 'before.txt')
+
+  useFiles.getState().openReview('w1')
+  pending.resolve('an older live diff')
+  await openingFile
+  await useFiles.getState().refresh('w1')
+
+  expect(useFiles.getState().openPathByWorkspace.w1).toBe('@review')
+  expect(useFiles.getState().viewerModeByWorkspace.w1).toBe('review')
+  expect(useUi.getState().workspacePane).toBe('viewer')
+  expect(api.git.diff).toHaveBeenCalledExactlyOnceWith('w1', 'before.txt')
+  expect(api.git.diffCheckpoint).not.toHaveBeenCalled()
+})
+
+it('keeps the selected PR when an earlier file or PR read finishes late', async () => {
+  const { api, useFiles } = await fixture()
+  const file = deferred<string>()
+  api.git.diff.mockReturnValueOnce(file.promise)
+  const openingFile = useFiles.getState().openDiff('w1', 'local.txt')
+  const first = deferred<Awaited<ReturnType<typeof api.github.review>>>()
+  api.github.review.mockReturnValueOnce(first.promise)
+  const openingFirst = useFiles.getState().openPullRequest('w1', 7)
+  await useFiles.getState().openPullRequest('w1', 42)
+  first.resolve({ kind: 'ok', review: { number: 7, files: [{ path: 'old.ts' }] } })
+  file.resolve('old worktree diff')
+  await Promise.all([openingFirst, openingFile])
+
+  expect(useFiles.getState().viewerModeByWorkspace.w1).toBe('pull-request')
+  expect(useFiles.getState().pullRequestByWorkspace.w1).toMatchObject({
+    number: 42,
+    selectedPath: 'pr-42.ts',
+    result: { kind: 'ok', review: { number: 42 } }
+  })
+})
+
+it('restores the previous viewer without a closed PR read reopening it', async () => {
+  const { api, useFiles, useUi } = await fixture()
+  await useFiles.getState().openDiff('w1', 'local.txt')
+  const pending = deferred<Awaited<ReturnType<typeof api.github.review>>>()
+  api.github.review.mockReturnValueOnce(pending.promise)
+  const opening = useFiles.getState().openPullRequest('w1', 7)
+  await useFiles.getState().closePullRequest('w1')
+  pending.resolve({ kind: 'ok', review: { number: 7, files: [{ path: 'late.ts' }] } })
+  await opening
+
+  expect(useFiles.getState().openPathByWorkspace.w1).toBe('local.txt')
+  expect(useFiles.getState().viewerModeByWorkspace.w1).toBe('diff')
+  expect(useUi.getState().workspacePane).toBe('viewer')
+  expect(useFiles.getState().pullRequestByWorkspace.w1).toBeUndefined()
+})
+
+it('forgets in-flight PR details when workspace access is revoked', async () => {
+  const { api, useFiles } = await fixture()
+  const pending = deferred<Awaited<ReturnType<typeof api.github.review>>>()
+  api.github.review.mockReturnValueOnce(pending.promise)
+  const opening = useFiles.getState().openPullRequest('w1', 7)
+  useFiles.getState().forgetWorkspaces(['w1'])
+  pending.resolve({ kind: 'ok', review: { number: 7, files: [{ path: 'private.ts' }] } })
+  await opening
+
+  expect(useFiles.getState().pullRequestByWorkspace.w1).toBeUndefined()
+  expect(useFiles.getState().openPathByWorkspace.w1).toBeUndefined()
+})
+
+it('rereads the previous diff before returning from PR review', async () => {
+  const { api, useFiles, cacheKey } = await fixture()
+  await useFiles.getState().openDiff('w1', 'local.txt')
+  await useFiles.getState().openPullRequest('w1', 7)
+  await useFiles.getState().refresh('w1')
+  api.git.diff.mockResolvedValueOnce('updated worktree diff')
+  await useFiles.getState().closePullRequest('w1')
+  expect(useFiles.getState().diffByPath[cacheKey('w1', 'local.txt')]).toBe('updated worktree diff')
+})
+
+it('keeps pending directory reads when selecting a PR or saved capture', async () => {
+  const { api, useFiles } = await fixture()
+  for (const select of [
+    () => useFiles.getState().openPullRequest('w1', 7),
+    () => useFiles.getState().openReview('w1')
+  ]) {
+    const pending = deferred<FileNode[]>()
+    api.files.tree.mockReturnValueOnce(pending.promise)
+    const read = useFiles.getState().loadTree('w1')
+    await select()
+    pending.resolve([node('kept.png')])
+    await read
+    expect(useFiles.getState().treeByWorkspace.w1).toEqual([node('kept.png')])
+  }
+})
+
+it('keeps an explicitly reselected PR ahead of a pending local diff', async () => {
+  const { api, useFiles } = await fixture()
+  await useFiles.getState().openPullRequest('w1', 7)
+  const pending = deferred<string>()
+  api.git.diff.mockReturnValueOnce(pending.promise)
+  const openingFile = useFiles.getState().openDiff('w1', 'local.txt')
+  await useFiles.getState().openPullRequest('w1', 7)
+  pending.resolve('local worktree bytes')
+  await openingFile
+  expect(useFiles.getState().viewerModeByWorkspace.w1).toBe('pull-request')
 })
 
 it('activates the viewer when the same file, diff, or checkpoint is opened again', async () => {

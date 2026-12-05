@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, mkdir, writeFile, readFile, chmod, rm } from 'node:fs/promises'
+import type * as FsPromises from 'node:fs/promises'
+import type * as FsRead from '../src/main/fs/read'
+import { mkdtemp, mkdir, writeFile, readFile, chmod, rm, lstat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -8,6 +10,16 @@ import * as Git from '../src/main/git/run'
 import { diffFor, listChanges } from '../src/main/git/status'
 import { saveCheckpoint } from '../src/main/git/checkpoint'
 import type { WorkspaceRuntime } from '../src/main/runtime/types'
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>()
+  return { ...actual, lstat: vi.fn(actual.lstat) }
+})
+vi.mock('../src/main/fs/read', async (importOriginal) => {
+  const actual = await importOriginal<typeof FsRead>()
+  return { ...actual, readFileJailed: vi.fn(actual.readFileJailed) }
+})
+import { readFileJailed } from '../src/main/fs/read'
 
 const run = promisify(execFile)
 const roots: string[] = []
@@ -46,13 +58,15 @@ function confinedGit(repo: string) {
     if (file === 'mktemp') return { stdout: '/tmp/loom-ckpt-fixture123\n', stderr: '' }
     if (file === 'rm') return { stdout: '', stderr: '' }
     if (file !== 'git') throw new Error('Unexpected fixture executable')
-    const command = args.slice(args.indexOf('-C') + 2)
+    const command = args.slice(args.indexOf('-C') + 2).filter((arg) => arg !== '--no-optional-locks')
     if (command[0] === 'rev-parse') {
       if (command.includes('--show-toplevel')) return { stdout: `${repo}\n`, stderr: '' }
       if (command.includes('--git-dir')) return { stdout: '.git\n', stderr: '' }
       return { stdout: `${'a'.repeat(40)}\n`, stderr: '' }
     }
     if (command[0] === 'status') return { stdout: ' M payload.txt\0', stderr: '' }
+    if (command[0] === 'diff' && command.includes('--numstat'))
+      return { stdout: '1\t1\tpayload.txt\0', stderr: '' }
     if (command[0] === 'diff')
       return { stdout: 'diff --git a/payload.txt b/payload.txt\n-before\n+after\n', stderr: '' }
     if (command[0] === 'write-tree' || command[0] === 'commit-tree')
@@ -67,8 +81,17 @@ it('runs container status, diff, and checkpoint filters through its runtime with
   const runtime = confinedGit(h.repo)
   Git.setGitRuntimeResolver((cwd) => (cwd === h.repo ? runtime : null))
   expect(await listChanges(h.repo)).toEqual([
-    { path: 'payload.txt', status: 'modified', staged: false, unstaged: true }
+    { path: 'payload.txt', status: 'modified', staged: false, unstaged: true, additions: 1, deletions: 1 }
   ])
+  expect(
+    runtime.exec.mock.calls.some(
+      ([file, args]) =>
+        file === 'git' &&
+        args.includes('--numstat') &&
+        args.includes('--no-ext-diff') &&
+        args.includes('--no-textconv')
+    )
+  ).toBe(true)
   expect(await diffFor(h.repo, 'payload.txt')).toContain('+after')
   expect(await saveCheckpoint(h.repo, 'confined snapshot')).toMatch(/^cp-/)
   await expect(readFile(h.marker)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -143,6 +166,35 @@ it('removes a confined temporary index after staging fails without writing or cl
     'rm',
     ['-rf', '--', '/tmp/loom-ckpt-fixture123'],
     expect.objectContaining({ cwd: h.repo })
+  )
+  await expect(readFile(h.marker)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it.each(['empty', 'failed'])('never reads host files for container %s count fallbacks', async (mode) => {
+  const h = await repository()
+  await writeFile(path.join(h.repo, 'untracked.txt'), 'host-only content\n')
+  const runtime = confinedGit(h.repo)
+  const original = runtime.exec.getMockImplementation()!
+  runtime.exec.mockImplementation((file, args, opts) => {
+    if (file === 'git' && args.includes('status'))
+      return Promise.resolve({ stdout: ' M payload.txt\0?? untracked.txt\0', stderr: '' })
+    if (file === 'git' && args.includes('--numstat'))
+      return mode === 'failed'
+        ? Promise.reject(new Error('Container diff failed'))
+        : Promise.resolve({ stdout: '', stderr: '' })
+    return original(file, args, opts)
+  })
+  Git.setGitRuntimeResolver(() => runtime)
+  vi.mocked(lstat).mockClear()
+  vi.mocked(readFileJailed).mockClear()
+  expect(await listChanges(h.repo)).toEqual([
+    { path: 'payload.txt', status: 'modified', staged: false, unstaged: true },
+    { path: 'untracked.txt', status: 'untracked', staged: false, unstaged: false }
+  ])
+  expect(lstat).not.toHaveBeenCalled()
+  expect(readFileJailed).not.toHaveBeenCalled()
+  expect(runtime.exec.mock.calls.some(([file, args]) => file === 'git' && args.includes('--numstat'))).toBe(
+    true
   )
   await expect(readFile(h.marker)).rejects.toMatchObject({ code: 'ENOENT' })
 })

@@ -12,15 +12,17 @@ import { Notifications } from './routes/Notifications'
 import { Settings } from './routes/Settings'
 import { Workspace } from './routes/Workspace'
 import { watchBotAccess } from './routes/settings/BotsPage'
-import { SIDEBAR_DEFAULT, SIDEBAR_MIN, sidebarMax, usePanels } from './state/panels'
+import { SIDEBAR_DEFAULT, SIDEBAR_MIN, sidebarMax, rightMax, usePanels } from './state/panels'
 import { useUi } from './state/ui'
 import { useSubagentView } from './state/subagent-view'
+import { useFiles } from './state/files'
 
 export function App() {
   useEffect(watchBotAccess, [])
   const route = useUi((s) => s.route)
   const sidebarW = usePanels((s) => s.sidebarW)
-  const rightW = usePanels((s) => s.rightW)
+  const savedRightW = usePanels((s) => s.rightW)
+  const maxRight = usePanels(rightMax)
   const maxSidebar = usePanels(sidebarMax)
   const setSidebarW = usePanels((s) => s.setSidebarW)
   const setWithRight = usePanels((s) => s.setWithRight)
@@ -29,6 +31,19 @@ export function App() {
   const rightHidden = usePanels((s) => s.rightHidden)
   const { child, parentId, autoHideRight } = useSubagentView()
   const workspacePane = useUi((s) => s.workspacePane)
+  const reviewing = useFiles(
+    (s) =>
+      route.name === 'workspace' &&
+      workspacePane === 'viewer' &&
+      s.viewerModeByWorkspace[route.workspaceId] === 'review'
+  )
+  const viewingPr = useFiles(
+    (state) =>
+      route.name === 'workspace' &&
+      workspacePane === 'viewer' &&
+      state.viewerModeByWorkspace[route.workspaceId] === 'pull-request'
+  )
+  const rightW = viewingPr ? Math.min(savedRightW, maxRight) : savedRightW
   useLayoutEffect(() => {
     usePanels.getState().setInspectorParentId(child && workspacePane === 'chat' ? (parentId ?? null) : null)
   }, [child, parentId, workspacePane])
@@ -37,13 +52,13 @@ export function App() {
   }, [child])
   // The sidebars hide only on workspace routes: everywhere else the sidebar is the navigation.
   const isWorkspace = route.name === 'workspace'
-  const withLeft = !(isWorkspace && leftHidden)
-  const withRight = isWorkspace && !rightHidden && !autoHideRight
+  const withLeft = !(isWorkspace && (leftHidden || viewingPr))
+  const withRight = isWorkspace && (viewingPr || (!rightHidden && !autoHideRight && !reviewing))
 
   // The right pane joins the grid on workspace routes; re-clamp so the center keeps its minimum.
   useEffect(() => {
-    setWithRight(withRight)
-  }, [withRight, setWithRight])
+    if (!viewingPr) setWithRight(withRight)
+  }, [withRight, viewingPr, setWithRight])
 
   // ⌘N is the sidebar's New: the prompt-first workspace modal. Ignored while any modal is open,
   // so the shortcut never remounts (and drops the prompt of) the modal being typed in.
