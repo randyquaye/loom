@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { PullRequestReview, PullRequestFile } from '../../../shared/ipc-contract'
+import type { PullRequestReview, PullRequestFile, PullRequestOverview } from '../../../shared/ipc-contract'
 import { parsePrDetailList } from './prs'
 import { ghExec, type GhExec } from './gh'
 import type { GithubRepoRef } from './repo-ref'
@@ -87,18 +87,50 @@ function toFile(value: z.infer<typeof file>): PullRequestFile {
   }
 }
 
-/** Read GitHub's chosen PR without consulting or modifying the worktree. */
-export async function readPullRequestReview(
+/** Overview needs no patch reads, so it can be displayed before the diff finishes. */
+export async function readPullRequestOverview(
   ref: GithubRepoRef,
   number: number,
   exec: GhExec = ghExec
-): Promise<PullRequestReview> {
+): Promise<PullRequestOverview> {
   const repository = `${ref.owner}/${ref.repo}`
   const args = ['pr', 'view', String(number), `--repo=${repository}`, `--json=${fields}`]
   const raw: unknown = JSON.parse(await exec(args))
   const value = overview.parse(raw)
   const detail = parsePrDetailList(JSON.stringify([raw]), args)[0]
   if (!detail || detail.number !== number) throw new Error('GitHub returned a different PR')
+  return {
+    ...detail,
+    labels: value.labels.map((label) => label.name),
+    requestedReviewers: value.reviewRequests
+      .map((request) => request.login ?? request.name ?? request.slug ?? '')
+      .filter(Boolean),
+    repository,
+    body: value.body,
+    headSha: value.headRefOid,
+    baseSha: value.baseRefOid,
+    headRepository: value.headRepository?.nameWithOwner ?? null,
+    changedFiles: value.changedFiles,
+    comments: value.comments.map((comment) => ({
+      author: comment.author?.login ?? null,
+      body: comment.body,
+      url: comment.url,
+      createdAt: Date.parse(comment.createdAt) || 0
+    })),
+    activityNotice:
+      'Available discussion comments only; review threads and timeline events are unavailable. GitHub may limit comments.'
+  }
+}
+
+/** Read GitHub's chosen PR without consulting or modifying the worktree. */
+export async function readPullRequestReview(
+  ref: GithubRepoRef,
+  number: number,
+  exec: GhExec = ghExec,
+  initial?: PullRequestOverview
+): Promise<PullRequestReview> {
+  const repository = `${ref.owner}/${ref.repo}`
+  const value = initial ?? (await readPullRequestOverview(ref, number, exec))
   const files: PullRequestFile[] = []
   let patchBytesRemaining = 2 * 1024 * 1024
   for (let page = 1; page <= 30; page++) {
@@ -134,27 +166,10 @@ export async function readPullRequestReview(
       await exec(['pr', 'view', String(number), `--repo=${repository}`, '--json=headRefOid,baseRefOid'])
     )
   )
-  if (final.headRefOid !== value.headRefOid || final.baseRefOid !== value.baseRefOid)
+  if (final.headRefOid !== value.headSha || final.baseRefOid !== value.baseSha)
     throw new Error('PR revisions changed while loading; refresh to read a consistent diff')
   return {
-    ...detail,
-    labels: value.labels.map((label) => label.name),
-    requestedReviewers: value.reviewRequests
-      .map((request) => request.login ?? request.name ?? request.slug ?? '')
-      .filter(Boolean),
-    repository,
-    body: value.body,
-    headSha: value.headRefOid,
-    baseSha: value.baseRefOid,
-    headRepository: value.headRepository?.nameWithOwner ?? null,
-    comments: value.comments.map((comment) => ({
-      author: comment.author?.login ?? null,
-      body: comment.body,
-      url: comment.url,
-      createdAt: Date.parse(comment.createdAt) || 0
-    })),
-    activityNotice:
-      'Available discussion comments only; review threads and timeline events are unavailable. GitHub may limit comments.',
+    ...value,
     files,
     filesTruncated: files.length !== value.changedFiles
   }

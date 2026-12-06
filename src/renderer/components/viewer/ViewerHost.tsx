@@ -9,7 +9,6 @@ import { DiffView } from './DiffView'
 import { ImageView } from './ImageView'
 import { MarkdownView } from './MarkdownView'
 import { MonacoView } from './MonacoView'
-import { ReviewView } from '../review/ReviewView'
 import { PullRequestView } from '../review/PullRequestView'
 
 export function ViewerHost({ workspaceId }: { workspaceId: string }) {
@@ -30,7 +29,6 @@ export function ViewerHost({ workspaceId }: { workspaceId: string }) {
   const attached = useUi((s) => (sessionId === null ? undefined : s.attachmentsBySession[sessionId]))
   const push = useToasts((s) => s.push)
 
-  if (mode === 'review') return <ReviewView key={workspaceId} workspaceId={workspaceId} />
   if (mode === 'pull-request') return <PullRequestView key={workspaceId} workspaceId={workspaceId} />
   if (openPath === null) return <div className="viewer-empty">Select a file to view</div>
   const key = cacheKey(workspaceId, openPath)

@@ -17,7 +17,6 @@ import { setEnvSecretStore } from '../src/main/env/vars'
 import { ensureContextIgnored } from '../src/main/git/exclude'
 import * as Git from '../src/main/git/run'
 import { listWorktrees } from '../src/main/git/worktree'
-import { createReviewService } from '../src/main/review/service'
 import { aesGcmCipher, createSecretStore } from '../src/main/secrets'
 import {
   createWorkspace,
@@ -392,36 +391,6 @@ describe('createWorkspace', () => {
 })
 
 describe('removeWorkspace', () => {
-  it('releases removed workspace review refs without deleting a sibling capture', async () => {
-    const fx = await setup()
-    const removed = await add(fx, 'review-removed')
-    const retained = await add(fx, 'review-retained')
-    for (const workspace of [removed, retained]) {
-      fx.db
-        .prepare(
-          `INSERT INTO sessions(id,workspace_id,backend,model,effort,title,created_at)
-         VALUES (?,?,'codex','fixture','low','Review fixture',1)`
-        )
-        .run(`${workspace.id}-session`, workspace.id)
-    }
-    const reviews = createReviewService(fx.db)
-    const first = await reviews.begin(removed.id, `${removed.id}-session`)
-    expect(first.error).toBeNull()
-    await reviews.finish(removed.id, first.id)
-    const second = await reviews.begin(retained.id, `${retained.id}-session`)
-    await reviews.finish(retained.id, second.id)
-
-    await removeWorkspace({ db: fx.db, repoPath: fx.repo, workspace: removed })
-
-    expect(await sh(['for-each-ref', '--format=%(refname)', `refs/loom-review/${first.id}/`], fx.repo)).toBe(
-      ''
-    )
-    expect(
-      await sh(['for-each-ref', '--format=%(refname)', `refs/loom-review/${second.id}/`], fx.repo)
-    ).toContain(`refs/loom-review/${second.id}/base`)
-    expect(reviews.list(retained.id)).toMatchObject([{ id: second.id, status: 'complete' }])
-  })
-
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     'keeps the row and branch after a filesystem failure, then finishes deletion on retry',
     async () => {

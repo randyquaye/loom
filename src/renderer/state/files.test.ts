@@ -29,6 +29,10 @@ async function fixture() {
       status: vi.fn(async () => [])
     },
     github: {
+      overview: vi.fn(async (_workspaceId: string, number: number) => ({
+        kind: 'ok' as const,
+        review: { number, title: 'Ready overview' }
+      })),
       review: vi.fn(async (_workspaceId: string, number: number) => ({
         kind: 'ok' as const,
         review: { number, files: [{ path: `pr-${number}.ts` }] }
@@ -53,22 +57,65 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('keeps a saved review selected when an earlier file diff arrives or files refresh', async () => {
-  const { api, useFiles, useUi } = await fixture()
-  const pending = deferred<string>()
-  api.git.diff.mockImplementationOnce(() => pending.promise)
-  const openingFile = useFiles.getState().openDiff('w1', 'before.txt')
+it('shows the overview while the complete diff is still pending', async () => {
+  const { api, useFiles } = await fixture()
+  const pending = deferred<Awaited<ReturnType<typeof api.github.review>>>()
+  api.github.review.mockReturnValueOnce(pending.promise)
+  const opening = useFiles.getState().openPullRequest('w1', 7)
+  await vi.waitFor(() =>
+    expect(useFiles.getState().pullRequestByWorkspace.w1).toMatchObject({
+      overview: { number: 7, title: 'Ready overview' },
+      loading: true,
+      result: null
+    })
+  )
+  pending.resolve({ kind: 'ok', review: { number: 7, files: [{ path: 'ready.ts' }] } })
+  await opening
+  expect(useFiles.getState().pullRequestByWorkspace.w1?.selectedPath).toBe('ready.ts')
+})
 
-  useFiles.getState().openReview('w1')
-  pending.resolve('an older live diff')
-  await openingFile
-  await useFiles.getState().refresh('w1')
+it('reopens cached PR content immediately, then replaces it with the fresh result', async () => {
+  const { api, useFiles } = await fixture()
+  await useFiles.getState().openPullRequest('w1', 7)
+  await useFiles.getState().closePullRequest('w1')
+  const pending = deferred<Awaited<ReturnType<typeof api.github.review>>>()
+  api.github.review.mockReturnValueOnce(pending.promise)
+  const reopening = useFiles.getState().openPullRequest('w1', 7)
+  expect(useFiles.getState().pullRequestByWorkspace.w1?.result).toMatchObject({
+    kind: 'ok',
+    review: { files: [{ path: 'pr-7.ts' }] }
+  })
+  pending.resolve({ kind: 'ok', review: { number: 7, files: [{ path: 'updated.ts' }] } })
+  await reopening
+  expect(useFiles.getState().pullRequestByWorkspace.w1?.selectedPath).toBe('updated.ts')
+})
 
-  expect(useFiles.getState().openPathByWorkspace.w1).toBe('@review')
-  expect(useFiles.getState().viewerModeByWorkspace.w1).toBe('review')
-  expect(useUi.getState().workspacePane).toBe('viewer')
-  expect(api.git.diff).toHaveBeenCalledExactlyOnceWith('w1', 'before.txt')
-  expect(api.git.diffCheckpoint).not.toHaveBeenCalled()
+it('does not restore cached PR content after workspace access is revoked', async () => {
+  const { api, useFiles } = await fixture()
+  await useFiles.getState().openPullRequest('w1', 7)
+  await useFiles.getState().closePullRequest('w1')
+  useFiles.getState().forgetWorkspaces(['w1'])
+  const pending = deferred<Awaited<ReturnType<typeof api.github.review>>>()
+  api.github.review.mockReturnValueOnce(pending.promise)
+  const opening = useFiles.getState().openPullRequest('w1', 7)
+  expect(useFiles.getState().pullRequestByWorkspace.w1?.result).toBeNull()
+  pending.resolve({ kind: 'ok', review: { number: 7, files: [{ path: 'public.ts' }] } })
+  await opening
+})
+
+it('does not resurrect an overview that arrives after the full PR read failed', async () => {
+  const { api, useFiles } = await fixture()
+  const pending = deferred<Awaited<ReturnType<typeof api.github.overview>>>()
+  api.github.overview.mockReturnValueOnce(pending.promise)
+  api.github.review.mockRejectedValueOnce(new Error('Workspace access ended'))
+  await useFiles.getState().openPullRequest('w1', 7)
+  pending.resolve({ kind: 'ok', review: { number: 7, title: 'Late private overview' } })
+  await pending.promise
+  expect(useFiles.getState().pullRequestByWorkspace.w1).toMatchObject({
+    overview: null,
+    result: { kind: 'failed' },
+    loading: false
+  })
 })
 
 it('keeps the selected PR when an earlier file or PR read finishes late', async () => {
@@ -131,20 +178,15 @@ it('rereads the previous diff before returning from PR review', async () => {
   expect(useFiles.getState().diffByPath[cacheKey('w1', 'local.txt')]).toBe('updated worktree diff')
 })
 
-it('keeps pending directory reads when selecting a PR or saved capture', async () => {
+it('keeps pending directory reads when selecting a PR', async () => {
   const { api, useFiles } = await fixture()
-  for (const select of [
-    () => useFiles.getState().openPullRequest('w1', 7),
-    () => useFiles.getState().openReview('w1')
-  ]) {
-    const pending = deferred<FileNode[]>()
-    api.files.tree.mockReturnValueOnce(pending.promise)
-    const read = useFiles.getState().loadTree('w1')
-    await select()
-    pending.resolve([node('kept.png')])
-    await read
-    expect(useFiles.getState().treeByWorkspace.w1).toEqual([node('kept.png')])
-  }
+  const pending = deferred<FileNode[]>()
+  api.files.tree.mockReturnValueOnce(pending.promise)
+  const read = useFiles.getState().loadTree('w1')
+  await useFiles.getState().openPullRequest('w1', 7)
+  pending.resolve([node('kept.png')])
+  await read
+  expect(useFiles.getState().treeByWorkspace.w1).toEqual([node('kept.png')])
 })
 
 it('keeps an explicitly reselected PR ahead of a pending local diff', async () => {

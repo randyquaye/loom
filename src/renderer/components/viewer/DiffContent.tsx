@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, type ReactNode } from 'react'
 import {
   parseDiff,
   splitRows,
@@ -93,7 +93,7 @@ function FileRows({
  * Read-only raw diff: per-file headers with counts, unified or split rows, and
  * explicit binary/truncated states. `path` keeps only the file whose new or old path matches.
  */
-export function DiffContent({
+export const DiffContent = memo(function DiffContent({
   diff,
   layout = 'unified',
   path,
@@ -104,8 +104,9 @@ export function DiffContent({
   path?: string
   annotate?: Annotate | undefined
 }) {
-  const files = parseDiff(diff).filter(
-    (file) => path === undefined || file.path === path || file.oldPath === path
+  const files = useMemo(
+    () => parseDiff(diff).filter((file) => path === undefined || file.path === path || file.oldPath === path),
+    [diff, path]
   )
   if (diff === '' || files.length === 0)
     return (
@@ -134,4 +135,4 @@ export function DiffContent({
       ))}
     </div>
   )
-}
+})

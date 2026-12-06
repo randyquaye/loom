@@ -8,7 +8,6 @@ import { presentationContext, type PresentationContext } from './presentation'
 import type { DesktopUpdateStatus } from './desktop-updates'
 import type { OrgAdminEvent, OrgInvite, OrgMember, OrgOverview, OrgRole } from './org'
 import type { CloudSignInMode } from './managed-cloud'
-import type { ReviewCapture, ReviewDetail } from './review'
 import {
   botAccessSchema,
   botConfigSchema,
@@ -356,6 +355,12 @@ export interface PullRequestReview extends PullRequestDetail {
 
 export type PullRequestReviewResult = { kind: 'ok'; review: PullRequestReview } | IntegrationBlocker
 
+export interface PullRequestOverview extends Omit<PullRequestReview, 'files' | 'filesTruncated'> {
+  changedFiles: number
+}
+
+export type PullRequestOverviewResult = { kind: 'ok'; review: PullRequestOverview } | IntegrationBlocker
+
 /** `pullRequest: null` means this branch has no open PR yet, which is not an error. */
 export type WorkspaceRelatedPr = PullRequestSummary & { sessionIds: string[] }
 export type WorkspacePrResult =
@@ -462,6 +467,10 @@ export interface IpcContract {
     in: { workspaceId: string; number: number; refresh?: boolean | undefined }
     out: PullRequestReviewResult
   }
+  'github:overview': {
+    in: { workspaceId: string; number: number }
+    out: PullRequestOverviewResult
+  }
   'github:workspacePr': { in: { workspaceId: string; refresh?: boolean | undefined }; out: WorkspacePrResult }
   'github:branchPrs': { in: { projectId: string; cloud?: boolean | undefined }; out: BranchPrsResult }
 
@@ -528,11 +537,6 @@ export interface IpcContract {
   'git:saveCheckpoint': { in: { workspaceId: string; label: string }; out: string }
   'git:restoreCheckpoint': { in: { workspaceId: string; id: string }; out: void }
   'git:diffCheckpoint': { in: { workspaceId: string; id: string }; out: string }
-  'reviews:begin': { in: { workspaceId: string; sessionId: string }; out: ReviewCapture }
-  'reviews:finish': { in: { workspaceId: string; id: string }; out: ReviewCapture }
-  'reviews:list': { in: { workspaceId: string }; out: ReviewCapture[] }
-  'reviews:read': { in: { workspaceId: string; id: string }; out: ReviewDetail }
-  'reviews:remove': { in: { workspaceId: string; id: string }; out: void }
 
   'sessions:list': { in: { workspaceId: string; parentSessionId?: string | undefined }; out: SessionRow[] }
   'sessions:activity': { in: void; out: SessionActivity }
@@ -717,6 +721,10 @@ export const ipcSchemas = {
     number: z.number().int().positive(),
     refresh: z.boolean().optional()
   }),
+  'github:overview': z.object({
+    workspaceId: id,
+    number: z.number().int().positive()
+  }),
   'github:workspacePr': z.object({ workspaceId: id, refresh: z.boolean().optional() }),
   'github:branchPrs': z.object({ projectId: id, cloud: z.boolean().optional() }),
   'linear:hasKey': z.undefined(),
@@ -812,11 +820,6 @@ export const ipcSchemas = {
   'git:saveCheckpoint': z.object({ workspaceId: id, label: z.string().min(1).max(200) }),
   'git:restoreCheckpoint': z.object({ workspaceId: id, id: checkpointId }),
   'git:diffCheckpoint': z.object({ workspaceId: id, id: checkpointId }),
-  'reviews:begin': z.object({ workspaceId: id, sessionId: id }),
-  'reviews:finish': z.object({ workspaceId: id, id: z.string().uuid() }),
-  'reviews:list': z.object({ workspaceId: id }),
-  'reviews:read': z.object({ workspaceId: id, id: z.string().uuid() }),
-  'reviews:remove': z.object({ workspaceId: id, id: z.string().uuid() }),
   'sessions:list': z.object({ workspaceId: id, parentSessionId: id.optional() }),
   'sessions:create': z.object({
     workspaceId: id,
@@ -1070,6 +1073,7 @@ export interface LoomApi {
   github: {
     prs(projectId: string, query?: string | null, cloud?: boolean): Promise<PullRequestListResult>
     review(workspaceId: string, number: number, refresh?: boolean): Promise<PullRequestReviewResult>
+    overview(workspaceId: string, number: number): Promise<PullRequestOverviewResult>
     workspacePr(workspaceId: string, refresh?: boolean): Promise<WorkspacePrResult>
     branchPrs(projectId: string, cloud?: boolean): Promise<BranchPrsResult>
   }
@@ -1144,13 +1148,6 @@ export interface LoomApi {
     saveCheckpoint(workspaceId: string, label: string): Promise<string>
     restoreCheckpoint(workspaceId: string, id: string): Promise<void>
     diffCheckpoint(workspaceId: string, id: string): Promise<string>
-  }
-  reviews: {
-    begin(workspaceId: string, sessionId: string): Promise<ReviewCapture>
-    finish(workspaceId: string, id: string): Promise<ReviewCapture>
-    list(workspaceId: string): Promise<ReviewCapture[]>
-    read(workspaceId: string, id: string): Promise<ReviewDetail>
-    remove(workspaceId: string, id: string): Promise<void>
   }
   sessions: {
     activity(): Promise<SessionActivity>

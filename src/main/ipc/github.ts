@@ -1,6 +1,7 @@
 import type {
   BranchPrsResult,
   PullRequestReviewResult,
+  PullRequestOverviewResult,
   IntegrationBlocker,
   PullRequestListResult,
   WorkspacePrResult
@@ -134,6 +135,20 @@ export function registerGithubIpc(
       }
       if (!succeeded) throw failure
       return { kind: 'ok', byBranch, byWorkspace }
+    } catch (err) {
+      return blocker(err)
+    }
+  })
+
+  handle('github:overview', async ({ workspaceId, number }, caller): Promise<PullRequestOverviewResult> => {
+    const workspace = getWorkspaceOrThrow(deps.db, workspaceId)
+    if (!visible(caller, workspace)) return { kind: 'failed', message: 'Workspace is not visible' }
+    const ref = parseGithubRepo(getProjectOrThrow(deps.db, workspace.projectId).remoteUrl)
+    if (ref === null) return { kind: 'no-remote' }
+    try {
+      const exec = forCaller === undefined ? ghExec : await forCaller(caller, workspaceId)
+      const scope = workspace.ownerId ?? caller?.userId ?? 'local'
+      return { kind: 'ok', review: await cache.overview(ref, number, scope, exec) }
     } catch (err) {
       return blocker(err)
     }

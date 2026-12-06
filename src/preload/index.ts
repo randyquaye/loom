@@ -94,6 +94,7 @@ const api: LoomApi = {
   github: {
     prs: (projectId, query, cloud) => invoke('github:prs', { projectId, query: query ?? null, cloud }),
     review: (workspaceId, number, refresh) => invoke('github:review', { workspaceId, number, refresh }),
+    overview: (workspaceId, number) => invoke('github:overview', { workspaceId, number }),
     workspacePr: (workspaceId, refresh) => invoke('github:workspacePr', { workspaceId, refresh }),
     branchPrs: (projectId, cloud) => invoke('github:branchPrs', { projectId, cloud })
   },
@@ -154,13 +155,6 @@ const api: LoomApi = {
     saveCheckpoint: (workspaceId, label) => invoke('git:saveCheckpoint', { workspaceId, label }),
     restoreCheckpoint: (workspaceId, id) => invoke('git:restoreCheckpoint', { workspaceId, id }),
     diffCheckpoint: (workspaceId, id) => invoke('git:diffCheckpoint', { workspaceId, id })
-  },
-  reviews: {
-    begin: (workspaceId, sessionId) => invoke('reviews:begin', { workspaceId, sessionId }),
-    finish: (workspaceId, id) => invoke('reviews:finish', { workspaceId, id }),
-    list: (workspaceId) => invoke('reviews:list', { workspaceId }),
-    read: (workspaceId, id) => invoke('reviews:read', { workspaceId, id }),
-    remove: (workspaceId, id) => invoke('reviews:remove', { workspaceId, id })
   },
   sessions: {
     activity: () => invoke('sessions:activity', undefined),

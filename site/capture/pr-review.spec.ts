@@ -22,6 +22,11 @@ test('capture PR Overview and Diff', async () => {
       }))
       ipcMain.removeHandler('github:review')
       ipcMain.handle('github:review', () => ({ kind: 'ok', review: data }))
+      ipcMain.removeHandler('github:overview')
+      ipcMain.handle('github:overview', () => ({
+        kind: 'ok',
+        review: { ...data, changedFiles: data.files.length }
+      }))
     }, review)
     const win = await demoWindow(app)
     await win.emulateMedia({ reducedMotion: 'reduce' })

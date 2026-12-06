@@ -6,14 +6,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Handler = (event: unknown, input: unknown) => unknown
 const handlers = new Map<string, Handler>()
-const { indexPrs, detailPr, reviewPr, branches } = vi.hoisted(() => ({
+const { indexPrs, detailPr, reviewPr, overviewPr, branches } = vi.hoisted(() => ({
   indexPrs: vi.fn(),
   detailPr: vi.fn(),
   reviewPr: vi.fn(),
+  overviewPr: vi.fn(),
   branches: vi.fn()
 }))
 vi.mock('../src/main/integrations/github/repository-prs', () => ({
-  createRepositoryPrCache: () => ({ list: indexPrs, detail: detailPr, review: reviewPr })
+  createRepositoryPrCache: () => ({
+    list: indexPrs,
+    detail: detailPr,
+    review: reviewPr,
+    overview: overviewPr
+  })
 }))
 vi.mock('../src/main/workspace/worktree-tracking', () => ({ refreshWorkspaceBranches: branches }))
 
@@ -307,15 +313,20 @@ describe('github:review workspace isolation', () => {
   })
 })
 
-it('denies hidden workspaces before obtaining GitHub credentials', async () => {
-  const { registerGithubIpc } = await import('../src/main/ipc/github')
-  const { dispatch } = await import('../src/main/ipc/registry')
-  const credentials = vi.fn()
-  registerGithubIpc({ db: seededDb(), dataRoot: tmpdir(), secrets: {} as never }, credentials, () => false)
-  reviewPr.mockClear()
-  await expect(
-    dispatch('github:review', { workspaceId: 'w-github', number: 9 }, { userId: 'other' })
-  ).resolves.toMatchObject({ kind: 'failed' })
-  expect(credentials).not.toHaveBeenCalled()
-  expect(reviewPr).not.toHaveBeenCalled()
-})
+it.each(['github:review', 'github:overview'])(
+  '%s denies hidden workspaces before obtaining GitHub credentials',
+  async (channel) => {
+    const { registerGithubIpc } = await import('../src/main/ipc/github')
+    const { dispatch } = await import('../src/main/ipc/registry')
+    const credentials = vi.fn()
+    registerGithubIpc({ db: seededDb(), dataRoot: tmpdir(), secrets: {} as never }, credentials, () => false)
+    reviewPr.mockClear()
+    overviewPr.mockClear()
+    await expect(
+      dispatch(channel, { workspaceId: 'w-github', number: 9 }, { userId: 'other' })
+    ).resolves.toMatchObject({ kind: 'failed' })
+    expect(credentials).not.toHaveBeenCalled()
+    expect(reviewPr).not.toHaveBeenCalled()
+    expect(overviewPr).not.toHaveBeenCalled()
+  }
+)

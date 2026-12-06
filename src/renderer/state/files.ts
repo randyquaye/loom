@@ -4,6 +4,7 @@ import type {
   Diagnostic,
   FileNode,
   FilePreview,
+  PullRequestOverview,
   PullRequestReviewResult
 } from '../../shared/ipc-contract'
 import { useToasts } from '../components/ui/Toast'
@@ -15,7 +16,7 @@ export function cacheKey(workspaceId: string, path: string): string {
   return `${workspaceId}:${path}`
 }
 
-export type ViewerMode = 'content' | 'diff' | 'review' | 'pull-request'
+export type ViewerMode = 'content' | 'diff' | 'pull-request'
 export type PullRequestTab = 'overview' | 'diff'
 
 interface PullRequestView {
@@ -23,6 +24,7 @@ interface PullRequestView {
   tab: PullRequestTab
   selectedPath: string | null
   result: PullRequestReviewResult | null
+  overview: PullRequestOverview | null
   loading: boolean
   previous: {
     path: string | null
@@ -66,8 +68,6 @@ interface FilesState {
   openDiff(workspaceId: string, path: string): Promise<void>
   /** Opens the pinned viewer in diff mode for a saved checkpoint (worktree vs checkpoint). */
   openCheckpointDiff(workspaceId: string, id: string): Promise<void>
-  /** Opens saved session review; filesystem refresh must never replace its immutable diff. */
-  openReview(workspaceId: string): void
   /** Clears the open path so the pinned viewer tab disappears; the viewer mode is kept. */
   closeViewer(workspaceId: string): void
 }
@@ -81,6 +81,15 @@ const viewerEpochs = new Map<string, number>()
 const readIds = new Map<string, symbol>()
 const pendingDirectories = new Map<string, Promise<void>>()
 const pendingPreviews = new Map<string, Promise<FilePreview>>()
+// Keep the last PR per workspace for immediate reopening; access revocation clears it.
+const recentPullRequests = new Map<string, PullRequestView>()
+
+function rememberPullRequest(workspaceId: string, view: PullRequestView | undefined): void {
+  if (view?.result?.kind !== 'ok') return
+  recentPullRequests.delete(workspaceId)
+  recentPullRequests.set(workspaceId, view)
+  if (recentPullRequests.size > 32) recentPullRequests.delete(recentPullRequests.keys().next().value!)
+}
 
 function currentRead(workspaceId: string, resource?: string): () => boolean {
   const epoch = workspaceEpochs.get(workspaceId) ?? 0
@@ -137,6 +146,7 @@ export const useFiles = create<FilesState>((set, get) => ({
 
   forgetWorkspaces(workspaceIds) {
     for (const workspaceId of new Set(workspaceIds)) {
+      recentPullRequests.delete(workspaceId)
       workspaceEpochs.set(workspaceId, (workspaceEpochs.get(workspaceId) ?? 0) + 1)
       for (const records of [readIds, pendingDirectories, pendingPreviews]) {
         for (const key of records.keys()) if (key.startsWith(`${workspaceId}:`)) records.delete(key)
@@ -350,12 +360,23 @@ export const useFiles = create<FilesState>((set, get) => ({
             mode,
             pane: useUi.getState().workspacePane
           }
+    const cached = existing?.number === number ? existing : recentPullRequests.get(workspaceId)
+    rememberPullRequest(workspaceId, existing)
+    const reusable = cached?.number === number ? cached : null
     set({
       openPathByWorkspace: { ...state.openPathByWorkspace, [workspaceId]: `@pr/${number}` },
       viewerModeByWorkspace: { ...state.viewerModeByWorkspace, [workspaceId]: 'pull-request' },
       pullRequestByWorkspace: {
         ...state.pullRequestByWorkspace,
-        [workspaceId]: { number, tab: 'overview', selectedPath: null, result: null, loading: true, previous }
+        [workspaceId]: {
+          number,
+          tab: reusable?.tab ?? 'overview',
+          selectedPath: reusable?.selectedPath ?? null,
+          result: reusable?.result ?? null,
+          overview: reusable?.overview ?? null,
+          loading: true,
+          previous
+        }
       }
     })
     activateViewer(workspaceId)
@@ -369,6 +390,23 @@ export const useFiles = create<FilesState>((set, get) => ({
     set({
       pullRequestByWorkspace: { ...get().pullRequestByWorkspace, [workspaceId]: { ...view, loading: true } }
     })
+    // Optional on older runners; the complete review remains the authoritative fallback.
+    if (view.result?.kind !== 'ok')
+      void window.loom.github
+        .overview(workspaceId, view.number)
+        .then((result) => {
+          if (!current() || result.kind !== 'ok') return
+          const latest = get().pullRequestByWorkspace[workspaceId]
+          if (!latest || !latest.loading || latest.number !== view.number || latest.result?.kind === 'ok')
+            return
+          set({
+            pullRequestByWorkspace: {
+              ...get().pullRequestByWorkspace,
+              [workspaceId]: { ...latest, overview: result.review }
+            }
+          })
+        })
+        .catch(() => {})
     let result: PullRequestReviewResult
     try {
       result = await window.loom.github.review(workspaceId, view.number, refresh)
@@ -378,13 +416,20 @@ export const useFiles = create<FilesState>((set, get) => ({
     if (!current()) return
     const latest = get().pullRequestByWorkspace[workspaceId]
     if (!latest || latest.number !== view.number) return
+    if (result.kind !== 'ok') recentPullRequests.delete(workspaceId)
     const paths = result.kind === 'ok' ? result.review.files.map((file) => file.path) : []
     const selectedPath =
       latest.selectedPath && paths.includes(latest.selectedPath) ? latest.selectedPath : (paths[0] ?? null)
     set({
       pullRequestByWorkspace: {
         ...get().pullRequestByWorkspace,
-        [workspaceId]: { ...latest, result, loading: false, selectedPath }
+        [workspaceId]: {
+          ...latest,
+          result,
+          overview: result.kind === 'ok' ? latest.overview : null,
+          loading: false,
+          selectedPath
+        }
       }
     })
   },
@@ -424,6 +469,7 @@ export const useFiles = create<FilesState>((set, get) => ({
         return
       }
     }
+    rememberPullRequest(workspaceId, view)
     viewerEpochs.set(workspaceId, (viewerEpochs.get(workspaceId) ?? 0) + 1)
     set({
       ...(restoredDiff ? { diffByPath: { ...get().diffByPath, [restoredDiff.key]: restoredDiff.diff } } : {}),
@@ -436,17 +482,6 @@ export const useFiles = create<FilesState>((set, get) => ({
     const { route } = useUi.getState()
     if (route.name === 'workspace' && route.workspaceId === workspaceId)
       useUi.setState({ workspacePane: view.previous.pane })
-  },
-
-  openReview(workspaceId) {
-    // Invalidate older live-file reads before selecting the independent review surface.
-    viewerEpochs.set(workspaceId, (viewerEpochs.get(workspaceId) ?? 0) + 1)
-    set({
-      openPathByWorkspace: { ...get().openPathByWorkspace, [workspaceId]: '@review' },
-      viewerModeByWorkspace: { ...get().viewerModeByWorkspace, [workspaceId]: 'review' },
-      revealLineByWorkspace: { ...get().revealLineByWorkspace, [workspaceId]: null }
-    })
-    activateViewer(workspaceId)
   },
 
   async openDiff(workspaceId, path) {

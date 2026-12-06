@@ -17,7 +17,6 @@ import { registerLinearIpc } from './linear'
 import { registerLintIpc } from './lint'
 import { registerNotificationsIpc } from './notifications'
 import { registerProjectsIpc } from './projects'
-import { registerReviewsIpc } from './reviews'
 import { registerSessionsIpc } from './sessions'
 import { registerShellIpc } from './shell'
 import { registerTerminalIpc } from './terminal'
@@ -69,7 +68,6 @@ export function registerIpc(
   registerProjectsIpc(deps)
   registerWorkspacesIpc(deps, placement)
   registerGitIpc(deps)
-  registerReviewsIpc(deps)
   registerGithubIpc(deps)
   registerIntegrationsIpc(deps)
   registerLinearIpc(deps)
