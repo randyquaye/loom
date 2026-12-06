@@ -39,12 +39,6 @@ export function App() {
   const autoHideSidebar = usePreferences((s) => s.autoHideSidebar)
   const isWorkspace = workspaceId !== null
   const workspacePane = useUi((s) => s.workspacePane)
-  const reviewing = useFiles(
-    (s) =>
-      route.name === 'workspace' &&
-      workspacePane === 'viewer' &&
-      s.viewerModeByWorkspace[route.workspaceId] === 'review'
-  )
   const viewingPr = useFiles(
     (state) =>
       route.name === 'workspace' &&
@@ -62,7 +56,7 @@ export function App() {
   useEffect(() => {
     if (!child) usePanels.getState().setInspectorRightFor(null)
   }, [child])
-  const withRight = isWorkspace && (viewingPr || (!rightHidden && !autoHideRight && !reviewing))
+  const withRight = isWorkspace && (viewingPr || (!rightHidden && !autoHideRight))
 
   // Re-clamp the docked panels when space opens up or closes in the workspace.
   useEffect(() => {

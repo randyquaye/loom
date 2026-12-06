@@ -43,9 +43,11 @@ export function PullRequestView({ workspaceId }: { workspaceId: string }) {
   const id = useId()
 
   if (!view) return <div className="viewer-empty">Choose a pull request.</div>
-  const review = view.result?.kind === 'ok' ? view.result.review : null
-  const fileIndex = review?.files.findIndex((file) => file.path === view.selectedPath) ?? -1
-  const file = review?.files[fileIndex]
+  const complete = view.result?.kind === 'ok' ? view.result.review : null
+  const review = complete ?? view.overview
+  const files = complete?.files ?? []
+  const fileIndex = files.findIndex((file) => file.path === view.selectedPath)
+  const file = files[fileIndex]
 
   return (
     <section className="pr-review" aria-label={`Pull request #${view.number}`}>
@@ -159,7 +161,8 @@ export function PullRequestView({ workspaceId }: { workspaceId: string }) {
                   {review.baseRefName} → {review.headRefName}
                 </span>
                 <span className="muted">
-                  {review.files.length} files{review.filesTruncated ? ' shown' : ''}
+                  {complete ? files.length : view.overview?.changedFiles} files
+                  {complete?.filesTruncated ? ' shown' : ''}
                 </span>
                 <div className="segmented" role="group" aria-label="Diff layout">
                   {(['unified', 'split'] as const).map((value) => (
@@ -179,7 +182,7 @@ export function PullRequestView({ workspaceId }: { workspaceId: string }) {
                   className="icon-btn"
                   aria-label="Previous file"
                   disabled={fileIndex <= 0}
-                  onClick={() => selectFile(workspaceId, review.files[fileIndex - 1]!.path)}
+                  onClick={() => selectFile(workspaceId, files[fileIndex - 1]!.path)}
                 >
                   ←
                 </button>
@@ -187,13 +190,13 @@ export function PullRequestView({ workspaceId }: { workspaceId: string }) {
                   type="button"
                   className="icon-btn"
                   aria-label="Next file"
-                  disabled={fileIndex < 0 || fileIndex >= review.files.length - 1}
-                  onClick={() => selectFile(workspaceId, review.files[fileIndex + 1]!.path)}
+                  disabled={fileIndex < 0 || fileIndex >= files.length - 1}
+                  onClick={() => selectFile(workspaceId, files[fileIndex + 1]!.path)}
                 >
                   →
                 </button>
               </div>
-              {review.filesTruncated && (
+              {complete?.filesTruncated && (
                 <p className="pr-review-notice" role="status">
                   GitHub returned a partial file list. Open on GitHub for the remaining changes.
                 </p>
@@ -205,15 +208,19 @@ export function PullRequestView({ workspaceId }: { workspaceId: string }) {
                 </p>
               )}
               <div className="pr-diff-scroll" key={file?.path}>
-                {!file ? (
+                {!complete ? (
+                  <p className="pr-review-empty" role="status">
+                    Loading changed files…
+                  </p>
+                ) : !file ? (
                   <p className="pr-review-empty">No changed files reported.</p>
                 ) : file.patch === null ? (
                   <p className="pr-review-empty">
                     {file.path}: GitHub did not provide a textual patch. Open on GitHub to inspect this file.
                   </p>
-                ) : (
+                ) : view.tab === 'diff' ? (
                   <DiffContent diff={fileDiff(file)} layout={layout} path={file.path} />
-                )}
+                ) : null}
               </div>
             </section>
           </div>

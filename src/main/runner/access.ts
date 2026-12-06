@@ -93,6 +93,7 @@ const VIEW_CALLS: ReadonlySet<string> = new Set([
   'git:checkpoints',
   'git:diffCheckpoint',
   'github:review',
+  'github:overview',
   'github:workspacePr',
   'sessions:list',
   'sessions:closed',

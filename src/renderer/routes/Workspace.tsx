@@ -86,7 +86,6 @@ export function Workspace({
   const push = useToasts((s) => s.push)
   const commitPanels = usePanels((s) => s.commit)
   const pane = useUi((s) => s.workspacePane)
-  const reviewing = useFiles((s) => pane === 'viewer' && s.viewerModeByWorkspace[workspaceId] === 'review')
   const viewingPr = useFiles(
     (s) => pane === 'viewer' && s.viewerModeByWorkspace[workspaceId] === 'pull-request'
   )
@@ -319,7 +318,7 @@ export function Workspace({
           <button
             type="button"
             className="icon-btn workspace-pane-toggle"
-            hidden={reviewing || viewingPr}
+            hidden={viewingPr}
             aria-pressed={rightHidden || autoHideRight}
             title={rightHidden || autoHideRight ? 'Show side panel' : 'Hide side panel'}
             aria-label={rightHidden || autoHideRight ? 'Show side panel' : 'Hide side panel'}
@@ -377,11 +376,9 @@ export function Workspace({
                 onClick={() => setPane('viewer')}
               >
                 <span className="tab-label">
-                  {openPath === '@review'
-                    ? 'Session review'
-                    : openPath.startsWith('@pr/')
-                      ? `PR #${openPath.slice(4)}`
-                      : (openPath.split('/').pop() ?? openPath)}
+                  {openPath.startsWith('@pr/')
+                    ? `PR #${openPath.slice(4)}`
+                    : (openPath.split('/').pop() ?? openPath)}
                 </span>
               </button>
               <button

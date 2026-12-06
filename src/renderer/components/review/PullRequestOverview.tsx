@@ -38,7 +38,13 @@ function CommentDate({ timestamp }: { timestamp: number }) {
   return <time dateTime={date.toISOString()}>{date.toLocaleString()}</time>
 }
 
-export function PullRequestOverview({ review, onDiff }: { review: PullRequestReview; onDiff: () => void }) {
+export function PullRequestOverview({
+  review,
+  onDiff
+}: {
+  review: Omit<PullRequestReview, 'files' | 'filesTruncated'>
+  onDiff: () => void
+}) {
   const decision = REVIEW[review.reviewDecision]
   return (
     <div className="pr-overview-container">

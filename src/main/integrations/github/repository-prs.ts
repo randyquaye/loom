@@ -1,9 +1,9 @@
 import { z } from 'zod'
-import type { PullRequestDetail, PullRequestReview } from '../../../shared/ipc-contract'
+import type { PullRequestDetail, PullRequestReview, PullRequestOverview } from '../../../shared/ipc-contract'
 import type { RepositoryPullRequest } from '../../../shared/workspace-prs'
 import { ghExec, type GhExec } from './gh'
 import { parsePrDetailList } from './prs'
-import { readPullRequestReview } from './review'
+import { readPullRequestOverview, readPullRequestReview } from './review'
 import type { GithubRepoRef } from './repo-ref'
 
 interface Entry<T> {
@@ -81,10 +81,21 @@ const restPr = z.object({
 export function createRepositoryPrCache(now: () => number = Date.now) {
   const indexes = requestCache<RepositoryPullRequest[]>(now)
   const reviews = requestCache<PullRequestReview>(now)
+  const overviews = new Map<string, Promise<PullRequestOverview>>()
   const details = requestCache<PullRequestDetail>(now)
   const key = (ref: GithubRepoRef, scope: string, exec: GhExec) =>
     JSON.stringify([scope, exec.cacheKey ?? 'machine', ref.owner.toLowerCase(), ref.repo.toLowerCase()])
+  const overview = (ref: GithubRepoRef, number: number, scope: string, exec: GhExec = ghExec) => {
+    const cacheKey = `${key(ref, scope, exec)}:${number}`
+    const pending = overviews.get(cacheKey)
+    if (pending) return pending
+    // Share concurrent overview/full reads, but never pair new patches with cached revisions.
+    const request = readPullRequestOverview(ref, number, exec).finally(() => overviews.delete(cacheKey))
+    overviews.set(cacheKey, request)
+    return request
+  }
   return {
+    overview,
     list(ref: GithubRepoRef, scope: string, exec: GhExec = ghExec, force = false) {
       return indexes(
         key(ref, scope, exec),
@@ -129,7 +140,7 @@ export function createRepositoryPrCache(now: () => number = Date.now) {
       return reviews(
         `${key(ref, scope, exec)}:${number}`,
         async () => ({
-          value: await readPullRequestReview(ref, number, exec)
+          value: await readPullRequestReview(ref, number, exec, await overview(ref, number, scope, exec))
         }),
         force
       )

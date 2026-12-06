@@ -18,6 +18,48 @@ const rawPr = (number: number, branch: string, state = 'open', merged_at: string
 const response = (prs: unknown[], etag = '"first"') =>
   `HTTP/2.0 200 OK\r\nETag: ${etag}\r\n\r\n${JSON.stringify(prs)}`
 
+it('shares the overview read while patches are pending, isolated by credentials', async () => {
+  const cache = createRepositoryPrCache()
+  let finish!: (value: string) => void
+  const patches = new Promise<string>((resolve) => (finish = resolve))
+  const overview = {
+    number: 7,
+    title: 'PR',
+    headRefName: 'feature',
+    baseRefName: 'main',
+    state: 'OPEN',
+    isDraft: false,
+    url: 'https://github.com/acme/demo/pull/7',
+    author: null,
+    updatedAt: '',
+    body: 'Ready to read',
+    headRefOid: 'head',
+    baseRefOid: 'base',
+    changedFiles: 1,
+    comments: [],
+    labels: [],
+    reviewRequests: []
+  }
+  const exec = Object.assign(
+    vi.fn(async (args: readonly string[]) => (args[0] === 'api' ? patches : JSON.stringify(overview))),
+    { cacheKey: 'first-token' }
+  )
+  const full = cache.review(ref, 7, 'owner', exec)
+  const early = await cache.overview(ref, 7, 'owner', exec)
+  expect(early).toMatchObject({ body: 'Ready to read', headSha: 'head', changedFiles: 1 })
+  expect(exec.mock.calls.filter(([args]) => args.some((arg) => arg.includes('body')))).toHaveLength(1)
+  exec.cacheKey = 'rotated-token'
+  await cache.overview(ref, 7, 'owner', exec)
+  await cache.overview(ref, 7, 'another-owner', exec)
+  expect(exec.mock.calls.filter(([args]) => args.some((arg) => arg.includes('body')))).toHaveLength(3)
+  finish(
+    JSON.stringify([
+      { filename: 'a.txt', status: 'added', additions: 1, deletions: 0, patch: '@@ -0,0 +1 @@\n+added' }
+    ])
+  )
+  expect((await full).files[0]?.patch).toContain('+added')
+})
+
 it('shares in-flight requests and cached results across consumers, isolated by account', async () => {
   const cache = createRepositoryPrCache()
   const exec = vi.fn(async (_args: readonly string[]) => response([rawPr(7, 'task/new')]))
@@ -27,6 +69,36 @@ it('shares in-flight requests and cached results across consumers, isolated by a
   expect(exec).toHaveBeenCalledTimes(1)
   await cache.list(ref, 'b', exec)
   expect(exec).toHaveBeenCalledTimes(2)
+})
+
+it('reads fresh revisions for an uncached diff after a previous overview completed', async () => {
+  const cache = createRepositoryPrCache()
+  let head = 'before'
+  const exec = vi.fn(async (args: readonly string[]) =>
+    args[0] === 'api'
+      ? '[]'
+      : JSON.stringify({
+          number: 7,
+          title: 'PR',
+          headRefName: 'feature',
+          baseRefName: 'main',
+          state: 'OPEN',
+          isDraft: false,
+          url: 'https://github.com/acme/demo/pull/7',
+          author: null,
+          updatedAt: '',
+          body: 'Overview',
+          headRefOid: head,
+          baseRefOid: 'base',
+          changedFiles: 0,
+          comments: [],
+          labels: [],
+          reviewRequests: []
+        })
+  )
+  await cache.overview(ref, 7, 'owner', exec)
+  head = 'after'
+  expect(await cache.review(ref, 7, 'owner', exec)).toMatchObject({ headSha: 'after', files: [] })
 })
 
 it('conditionally refreshes unchanged PRs after expiry and reuses a 304 response', async () => {
