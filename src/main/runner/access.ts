@@ -70,6 +70,7 @@ const OPEN_CALLS: ReadonlySet<string> = new Set([
   'notifications:list',
   'notifications:read',
   'env:list',
+  'env:get',
   'env:set',
   'env:delete',
   'logins:status',

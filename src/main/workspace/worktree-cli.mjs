@@ -27,7 +27,7 @@ const commandHelp = {
     reply: ['--message MESSAGE_ID --text TEXT [--id UUID]', 'Reply to an incoming peer message when useful.']
   },
   secret: {
-    request: ['NAME PURPOSE', 'Ask the user to provide a private environment value.'],
+    request: ['NAME PURPOSE', 'Ask the user for an ad hoc private value for this session.'],
     run: ['NAME -- COMMAND [ARGS...]', 'Pass the approved value to a command and redact its output.']
   },
   subagent: {
@@ -124,7 +124,7 @@ function helpFor(subject, command) {
       'Operations return JSON; help returns text. Help never contacts a service or grants permission.',
       'loom worktree --help  Create/register task checkouts; list registrations.',
       'loom message --help   Find/message peers when the user requests communication.',
-      'loom secret --help    Request and use a private environment value.',
+      'loom secret --help    Request and use an ad hoc private value for this session.',
       'loom subagent --help  Parent-only owned-child tasks and controls.',
       'Use loom help GROUP [COMMAND] or loom GROUP COMMAND --help for details.',
       ...Object.keys(commandHelp).map(availability)

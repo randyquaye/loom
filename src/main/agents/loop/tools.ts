@@ -20,6 +20,7 @@ export interface ToolCtx {
   worktreePath: string
   signal: AbortSignal
   env?: Record<string, string> | undefined
+  configuredEnv?: Record<string, string> | undefined
 }
 
 export interface ToolResult {
@@ -112,6 +113,7 @@ async function runBash(args: unknown, ctx: ToolCtx): Promise<ToolResult> {
       signal: ctx.signal,
       maxBuffer: MAX_OUTPUT * 2,
       env: {
+        ...ctx.configuredEnv,
         PATH: ctx.env?.PATH ?? process.env.PATH ?? '/usr/bin:/bin',
         HOME: process.env.HOME ?? '',
         ...Object.fromEntries(

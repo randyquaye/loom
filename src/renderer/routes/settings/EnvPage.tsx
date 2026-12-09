@@ -10,14 +10,14 @@ export function EnvPage() {
       <EnvVarList
         scope="global"
         projectId={null}
-        intro="Injected into every agent session, terminal and run action on this machine. Values are stored encrypted; agents are told the names but never the values."
+        intro="Available to new agent processes, terminals and run actions on this machine."
       />
       {cloud && (
         <EnvVarList
           cloud
           scope="global"
           projectId={null}
-          intro="Injected into every agent session, terminal and run action in your cloud workspaces. Kept on the cloud host, apart from this Mac's values; nobody else on the host can read them."
+          intro="Available to new agent processes, terminals and run actions in your cloud workspaces."
         />
       )}
     </>

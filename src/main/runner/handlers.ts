@@ -8,7 +8,7 @@ import { RUNNER_CAPABILITIES, supportsBots, supportsSubagents } from '../../shar
 import { attachmentFileName, writeAttachment } from '../context/materialize'
 import { getProjectOrThrow, insertProject, listProjects } from '../db/repos/projects'
 import { getWorkspaceOrThrow, listWorkspaces } from '../db/repos/workspaces'
-import { deleteEnvVar, envNames, listEnvVars, setEnvVar } from '../env/vars'
+import { deleteEnvVar, envNames, getEnvVar, listEnvVars, setEnvVar } from '../env/vars'
 import type { Logins } from '../logins/service'
 import type { Notifications } from '../notifications/service'
 import { assertCloneableUrl } from '../git/projects'
@@ -423,6 +423,9 @@ export function registerRunnerHandlers(deps: IpcDeps, options: RunnerHandlerOpti
   // Environment values are kept under the person who set them. The project they name is
   // shared, so these calls are open, and it is the caller who decides whose values they touch.
   handle('env:list', ({ scope, projectId }, caller) => listEnvVars(scope, projectId, signedIn(caller).userId))
+  handle('env:get', ({ scope, projectId, name }, caller) =>
+    getEnvVar(scope, projectId, name, signedIn(caller).userId)
+  )
   handle('env:set', ({ scope, projectId, name, value }, caller) =>
     setEnvVar(scope, projectId, name, value, signedIn(caller).userId)
   )

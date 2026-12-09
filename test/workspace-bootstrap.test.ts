@@ -9,7 +9,6 @@ import type Database from 'better-sqlite3'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CONTEXT_DIR, WORKSPACES_DIR } from '../src/shared/brand'
 import type { ProjectRow, WorkspaceRow } from '../src/shared/ipc-contract'
-import { MAX_WORKSPACES_PER_PROJECT } from '../src/shared/limits'
 import { openDb } from '../src/main/db'
 import { insertProject, setProjectRemoteUrl } from '../src/main/db/repos/projects'
 import { getWorkspace, listWorkspaces } from '../src/main/db/repos/workspaces'
@@ -21,7 +20,6 @@ import { aesGcmCipher, createSecretStore } from '../src/main/secrets'
 import {
   createWorkspace,
   removeWorkspace,
-  WorkspaceLimitError,
   WorkspaceNameTakenError
 } from '../src/main/workspace/bootstrap'
 import { WorkspaceNameError } from '../src/main/workspace/name'
@@ -266,16 +264,16 @@ describe('createWorkspace', () => {
     expect(await sh(['status', '--porcelain'], fx.repo)).toBe('')
   })
 
-  it(`throws WorkspaceLimitError on the ${MAX_WORKSPACES_PER_PROJECT + 1}th workspace`, async () => {
+  it('initializes more than five active workspaces in one project', async () => {
     const fx = await setup()
-    for (let n = 1; n <= MAX_WORKSPACES_PER_PROJECT; n += 1) await add(fx, `ws-${n}`)
+    const names = ['ws-1', 'ws-2', 'ws-3', 'ws-4', 'ws-5', 'ws-6']
+    for (const name of names) await add(fx, name)
 
-    const failure = add(fx, 'ws-6')
-
-    await expect(failure).rejects.toBeInstanceOf(WorkspaceLimitError)
-    await expect(failure).rejects.toMatchObject({ code: 'WORKSPACE_LIMIT' })
-    expect(listWorkspaces(fx.db, fx.projectId)).toHaveLength(MAX_WORKSPACES_PER_PROJECT)
-    expect(await branches(fx.repo)).toHaveLength(MAX_WORKSPACES_PER_PROJECT + 1)
+    const workspaces = listWorkspaces(fx.db, fx.projectId)
+    expect(workspaces.map(({ name, state, archived }) => ({ name, state, archived }))).toEqual(
+      names.map((name) => ({ name, state: 'ready', archived: false }))
+    )
+    expect(await branches(fx.repo)).toEqual([...names.map((name) => `loom/${name}`), 'main'])
   })
 
   it('rejects an invalid name before touching the filesystem', async () => {

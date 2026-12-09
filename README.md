@@ -1,10 +1,12 @@
 # Loom
 
 A local macOS desktop app for coordinating coding agents across git worktrees, in the
-spirit of conductor.build. Each project owns up to five workspaces; each workspace is a
+spirit of conductor.build. Each project can have any number of workspaces. Each workspace is a
 fresh git worktree plus a gitignored `.context/` folder; each workspace hosts up to five
 chat sessions (tabs); each session is pinned to one agent (backend + model + effort) for
 its lifetime.
+
+When all automatic port blocks are assigned, new workspaces can use a free port of their choice.
 
 Spec: `../Documents/Work/loom-design-2026-11-04.md` (dated design doc of record).
 

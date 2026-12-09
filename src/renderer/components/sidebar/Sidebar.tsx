@@ -1,7 +1,6 @@
 import { useCloud } from '../../state/cloud'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BranchPrState, ProjectRow, WorkspaceRow } from '../../../shared/ipc-contract'
-import { MAX_WORKSPACES_PER_PROJECT } from '../../../shared/limits'
 import { unreadCount, useNotifications } from '../../state/notifications'
 import { useProjects } from '../../state/projects'
 import { useUi } from '../../state/ui'
@@ -11,9 +10,6 @@ import { DeleteWorkspaceModal } from './DeleteWorkspaceModal'
 import { SettingsNav } from './SettingsNav'
 import { RowMenu, WorkspaceItem } from './WorkspaceItem'
 import './sidebar.css'
-
-/** Archived workspaces are parked: they neither show by default nor count toward the cap. */
-const liveCount = (list: WorkspaceRow[] | undefined) => (list ?? []).filter((w) => !w.archived).length
 
 /** A project row's "⋯" trigger and its portalled actions menu. */
 function ProjectActions({ project, onRemove }: { project: ProjectRow; onRemove: () => void }) {
@@ -186,10 +182,6 @@ export function Sidebar() {
       : (Object.values(workspacesByProject)
           .flat()
           .find((w) => w.id === activeWorkspaceId)?.projectId ?? null)
-  const selectedAtCap =
-    selectedProjectId !== null &&
-    !selectedProjectId.startsWith('loom-bot-project:') &&
-    liveCount(workspacesByProject[selectedProjectId]) >= MAX_WORKSPACES_PER_PROJECT
 
   return (
     <>
@@ -198,8 +190,7 @@ export function Sidebar() {
           <button
             type="button"
             className="side-foot-btn"
-            disabled={selectedAtCap}
-            title={selectedAtCap ? 'Workspace limit reached' : 'New workspace'}
+            title="New workspace"
             onClick={() =>
               openAddWorkspace(selectedProjectId?.startsWith('loom-bot-project:') ? null : selectedProjectId)
             }
@@ -250,7 +241,6 @@ export function Sidebar() {
                 const live = workspaces.filter((w) => !w.archived)
                 const archived = workspaces.filter((w) => w.archived)
                 const archivedOpen = showArchived.has(project.id)
-                const atCap = live.length >= MAX_WORKSPACES_PER_PROJECT
                 const expanded = !collapsed.has(project.id)
                 return (
                   <div key={project.id} className="project-block">
@@ -271,9 +261,8 @@ export function Sidebar() {
                       {!project.id.startsWith('loom-bot-project:') && (
                         <button
                           className="icon-btn row-action"
-                          title={atCap ? 'Workspace limit reached' : 'New workspace'}
+                          title="New workspace"
                           aria-label={`New workspace in ${project.name}`}
-                          disabled={atCap}
                           onClick={() => openAddWorkspace(project.id)}
                         >
                           <PlusIcon />

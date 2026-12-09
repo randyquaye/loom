@@ -62,16 +62,6 @@ export function getWorkspace(db: Database.Database, id: string): WorkspaceRow | 
   return row === undefined ? null : toWorkspaceRow(row)
 }
 
-export function countWorkspaces(db: Database.Database, projectId: string, ownerId: string | null): number {
-  // Archived workspaces are parked, not active: they must not consume a slot in
-  // the per-project cap, matching what the sidebar shows and enables. The cap is each
-  // owner's own; `IS` also matches the ownerless workspaces of this Mac.
-  const row = db
-    .prepare('SELECT COUNT(*) AS n FROM workspaces WHERE project_id = ? AND archived = 0 AND owner_id IS ?')
-    .get(projectId, ownerId) as { n: number }
-  return row.n
-}
-
 /**
  * Branch uniqueness is a property of the repository, not the project row: two
  * project rows may point at the same checkout, so the lookup is scoped by repo path.
@@ -168,8 +158,8 @@ export function setWorkspaceRuntime(
   ).run(runtime.copied ?? null, runtime.initLog ?? null, runtime.setupLog ?? null, id)
 }
 
-/** Ten-port blocks per workspace, first free wins; Conductor allocates the same way. */
-export function allocatePort(db: Database.Database): number {
+/** Reserves the first available ten-port block. A workspace can run without a reserved block. */
+export function allocatePort(db: Database.Database): number | null {
   const used = new Set(
     (db.prepare('SELECT port FROM workspaces WHERE port IS NOT NULL').all() as Array<{ port: number }>).map(
       (row) => row.port
@@ -178,7 +168,7 @@ export function allocatePort(db: Database.Database): number {
   for (let port = 4100; port <= 9990; port += 10) {
     if (!used.has(port)) return port
   }
-  throw new Error('workspace port range exhausted')
+  return null
 }
 
 export function deleteWorkspace(db: Database.Database, id: string): void {

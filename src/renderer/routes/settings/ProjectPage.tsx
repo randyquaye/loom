@@ -63,7 +63,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
         key={`env-${project.id}`}
         scope="project"
         projectId={project.id}
-        intro={`Injected into every agent session, terminal and run action in ${project.name}. Values here override instance-wide variables of the same name; agents see names, never values.`}
+        intro={`Available to new agent processes, terminals and run actions in ${project.name}. Project values override global values.`}
       />
       {cloud && project.remoteUrl !== null && (
         <EnvVarList
@@ -71,7 +71,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
           cloud
           scope="project"
           projectId={project.id}
-          intro={`Injected into ${project.name}'s cloud workspaces. Kept on the cloud host, apart from this Mac's values; nobody else on the host can read them.`}
+          intro={`Available to new agent processes, terminals and run actions in ${project.name}'s cloud workspaces. Project values override global cloud values.`}
         />
       )}
       <InstructionsEditor

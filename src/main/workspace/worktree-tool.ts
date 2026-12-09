@@ -26,7 +26,8 @@ export const MESSAGE_TOOL_INSTRUCTIONS =
   'Never print or disclose LOOM_MESSAGE_TOKEN.'
 
 export const PRIVATE_ENV_TOOL_INSTRUCTIONS =
-  'When a task needs a private environment value, use `loom secret request NAME "purpose"` and wait for Loom to confirm it is ready. ' +
+  'Use configured environment variables directly as $NAME. For an ad hoc private value needed in this session, ' +
+  'use `loom secret request NAME "purpose"` and wait for Loom to confirm it is ready. ' +
   'Use `loom secret run NAME -- COMMAND [ARGS...]` to pass it in that command’s environment. ' +
   'Use normal tools for other commands. Keep the value out of chat, arguments, files, logs, and errors. ' +
   'Disable shell tracing and avoid commands that dump or transform secrets.'

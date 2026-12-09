@@ -17,9 +17,7 @@ function rejection(err: unknown): string | null {
 type Editor = { name: string; replacing: boolean } | null
 
 /**
- * Settings environment section for one scope: name + masked value rows with Replace / Remove,
- * and the name/value editor modal. Values only ever travel renderer → main; rows carry masks.
- * With `cloud` the rows are the ones kept on the runner for cloud workspaces, not this Mac's.
+ * Settings for one environment scope. Rows stay masked and reveal or copy reads one value on demand.
  */
 export function EnvVarList({
   scope,
@@ -38,6 +36,9 @@ export function EnvVarList({
   const [editor, setEditor] = useState<Editor>(null)
   const [value, setValue] = useState('')
   const [removing, setRemoving] = useState<string | null>(null)
+  const [revealing, setRevealing] = useState<string | null>(null)
+  const [revealed, setRevealed] = useState<string | null>(null)
+  const [revealError, setRevealError] = useState<string | null>(null)
 
   const refresh = useCallback(() => {
     window.loom.env
@@ -70,7 +71,45 @@ export function EnvVarList({
     setValue('')
   }, [])
 
+  const closeReveal = useCallback(() => {
+    setRevealing(null)
+    setRevealed(null)
+    setRevealError(null)
+  }, [])
+
+  useEffect(() => {
+    if (revealing === null) return
+    let live = true
+    window.loom.env.get(scope, projectId, revealing, cloud).then(
+      (saved) => {
+        if (!live) return
+        if (saved === null) setRevealError('This variable is no longer saved.')
+        else setRevealed(saved)
+      },
+      () => {
+        if (live) setRevealError('Could not reveal this variable.')
+      }
+    )
+    return () => {
+      live = false
+    }
+  }, [scope, projectId, cloud, revealing])
+
   const name = editor?.name.trim() ?? ''
+
+  async function copy(target: string, shown?: string) {
+    try {
+      const saved = shown ?? (await window.loom.env.get(scope, projectId, target, cloud))
+      if (saved === null) {
+        push(`${target} is no longer saved`, 'err')
+        return
+      }
+      await navigator.clipboard.writeText(saved)
+      push(`Copied ${target}`)
+    } catch {
+      push(`Could not copy ${target}`, 'err')
+    }
+  }
 
   function save() {
     if (editor === null || !name || !value) return
@@ -113,21 +152,33 @@ export function EnvVarList({
         <p className="settings-note">{intro}</p>
         <div className="settings-list">
           {rows?.map((row) => (
-            <div key={row.name} className="settings-row">
+            <div key={row.name} className="settings-row env-row">
               <div className="settings-provider">
                 <span className="settings-name env-name">{row.name}</span>
               </div>
               <span className="settings-mask">{row.masked}</span>
-              <button className="btn" onClick={() => setEditor({ name: row.name, replacing: true })}>
-                Replace
-              </button>
-              <button
-                className="btn btn-ghost"
-                disabled={removing === row.name}
-                onClick={() => remove(row.name)}
-              >
-                Remove
-              </button>
+              <div className="env-actions">
+                <button
+                  className="btn"
+                  aria-label={`Reveal ${row.name}`}
+                  onClick={() => setRevealing(row.name)}
+                >
+                  Reveal
+                </button>
+                <button className="btn" aria-label={`Copy ${row.name}`} onClick={() => void copy(row.name)}>
+                  Copy
+                </button>
+                <button className="btn" onClick={() => setEditor({ name: row.name, replacing: true })}>
+                  Replace
+                </button>
+                <button
+                  className="btn btn-ghost"
+                  disabled={removing === row.name}
+                  onClick={() => remove(row.name)}
+                >
+                  Remove
+                </button>
+              </div>
             </div>
           ))}
           {empty && (
@@ -150,6 +201,36 @@ export function EnvVarList({
           </p>
         )}
       </section>
+      <Modal
+        open={revealing !== null}
+        className="env-reveal"
+        title={revealing ?? 'Environment variable'}
+        onClose={closeReveal}
+        footer={
+          <>
+            <button className="btn btn-ghost" onClick={closeReveal}>
+              Close
+            </button>
+            <button
+              className="btn btn-primary"
+              disabled={revealed === null}
+              onClick={() => {
+                if (revealing !== null && revealed !== null) void copy(revealing, revealed)
+              }}
+            >
+              Copy value
+            </button>
+          </>
+        }
+      >
+        {revealError !== null ? (
+          <p role="alert">{revealError}</p>
+        ) : revealed === null ? (
+          <p role="status">Loading…</p>
+        ) : (
+          <pre className="env-value">{revealed}</pre>
+        )}
+      </Modal>
       <Modal
         open={editor !== null}
         title={editor?.replacing ? `Replace ${editor.name}` : 'Environment variable'}

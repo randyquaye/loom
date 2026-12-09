@@ -669,6 +669,10 @@ export interface IpcContract {
 
   /** `cloud` means the values kept on the runner for cloud workspaces, not this Mac's. */
   'env:list': { in: { scope: EnvScope; projectId: string | null; cloud: boolean }; out: EnvVarRow[] }
+  'env:get': {
+    in: { scope: EnvScope; projectId: string | null; name: string; cloud: boolean }
+    out: string | null
+  }
   'env:set': {
     in: { scope: EnvScope; projectId: string | null; name: string; value: string; cloud: boolean }
     out: void
@@ -738,6 +742,12 @@ export const ipcSchemas = {
   'linear:issues': z.object({ query: z.string().max(200).nullable() }),
   'shell:openExternal': z.object({ url: z.string().min(1).max(2048) }),
   'env:list': z.object({ scope: envScope, projectId: nullableId, cloud: z.boolean().default(false) }),
+  'env:get': z.object({
+    scope: envScope,
+    projectId: nullableId,
+    name: z.string().min(1).max(128),
+    cloud: z.boolean().default(false)
+  }),
   'env:set': z.object({
     scope: envScope,
     projectId: nullableId,
@@ -1093,6 +1103,7 @@ export interface LoomApi {
   env: {
     /** `cloud` selects the values kept on the runner for cloud workspaces. */
     list(scope: EnvScope, projectId: string | null, cloud?: boolean): Promise<EnvVarRow[]>
+    get(scope: EnvScope, projectId: string | null, name: string, cloud?: boolean): Promise<string | null>
     set(
       scope: EnvScope,
       projectId: string | null,
