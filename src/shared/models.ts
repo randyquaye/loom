@@ -54,8 +54,10 @@ export interface SessionOpts {
   effort: Effort
   systemPromptAppend: string
   resumeId?: string | undefined
-  /** LOOM_* workspace env merged into spawned agent processes. */
+  /** Environment merged into spawned agent processes. */
   env?: Record<string, string> | undefined
+  /** User-configured variables for backends that build a separate shell environment. */
+  configuredEnv?: Record<string, string> | undefined
   /** Optional local plugin directory for CLIs that accept --plugin-dir. */
   pluginDir?: string | undefined
   /** Reserved input; providers do not retrieve or load this source yet. */

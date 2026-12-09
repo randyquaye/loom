@@ -335,7 +335,7 @@ export function createCloudRoute(options: CloudRouteOptions): CloudRoute {
   }
 
   /**
-   * Values for cloud workspaces live on the runner, encrypted there, and never on this Mac.
+   * The runner stores cloud workspace values and serves individual reads to their owner.
    * The window names a project as this Mac knows it; the runner keeps it under its own.
    */
   async function environment(channel: string, input: In<'env:list'>): Promise<unknown> {
@@ -456,6 +456,7 @@ export function createCloudRoute(options: CloudRouteOptions): CloudRoute {
       case 'notifications:read':
         return readNotifications()
       case 'env:list':
+      case 'env:get':
       case 'env:set':
       case 'env:delete':
         return environment(channel, parsed as In<'env:list'>)

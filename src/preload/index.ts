@@ -214,6 +214,8 @@ const api: LoomApi = {
   },
   env: {
     list: (scope, projectId, cloud) => invoke('env:list', { scope, projectId, cloud: cloud ?? false }),
+    get: (scope, projectId, name, cloud) =>
+      invoke('env:get', { scope, projectId, name, cloud: cloud ?? false }),
     set: (scope, projectId, name, value, cloud) =>
       invoke('env:set', { scope, projectId, name, value, cloud: cloud ?? false }),
     delete: (scope, projectId, name, cloud) =>

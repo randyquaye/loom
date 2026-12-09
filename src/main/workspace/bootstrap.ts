@@ -10,13 +10,11 @@ import type {
   WorkspaceRuntimeKind,
   WorkspaceState
 } from '../../shared/ipc-contract'
-import { MAX_WORKSPACES_PER_PROJECT } from '../../shared/limits'
 import type { AgentModes } from '../../shared/models'
 import { readRepoSettings } from '../config/repo-settings'
 import { getProjectOrThrow } from '../db/repos/projects'
 import {
   allocatePort,
-  countWorkspaces,
   deleteWorkspace,
   getWorkspaceOrThrow,
   insertWorkspace,
@@ -73,16 +71,6 @@ function pushState(workspaceId: string, state: WorkspaceState): void {
 export function announceWorkspace(db: Database.Database, workspaceId: string): void {
   const row = getWorkspaceOrThrow(db, workspaceId)
   stateSink?.({ workspaceId, state: row.state, name: row.name, projectId: row.projectId })
-}
-
-export class WorkspaceLimitError extends Error {
-  readonly code = 'WORKSPACE_LIMIT'
-
-  constructor(projectName: string, limit: number) {
-    // The code rides in the message: Electron's IPC boundary keeps only the text.
-    super(`WORKSPACE_LIMIT: "${projectName}" already has the maximum of ${limit} workspaces`)
-    this.name = 'WorkspaceLimitError'
-  }
 }
 
 export class WorkspaceNameTakenError extends Error {
@@ -222,6 +210,13 @@ export async function workspaceEnv(
   db: Database.Database,
   workspaceId: string
 ): Promise<Record<string, string>> {
+  return (await workspaceEnvironment(db, workspaceId)).env
+}
+
+export async function workspaceEnvironment(
+  db: Database.Database,
+  workspaceId: string
+): Promise<{ env: Record<string, string>; configuredEnv: Record<string, string> }> {
   const workspace = getWorkspaceOrThrow(db, workspaceId)
   const project = getProjectOrThrow(db, workspace.projectId)
   const root = repositoryRoot(project, workspace)
@@ -241,7 +236,8 @@ export async function workspaceEnv(
   const bot = owner?.kind === 'bot'
   const botName = owner?.name ?? 'Loom bot'
   const botEmail = `bot-${workspace.ownerId}@loom.invalid`
-  return {
+  const configuredEnv = bot ? {} : await envOverlay(project.id, workspace.ownerId)
+  const env = {
     LOOM_WORKSPACE_NAME: workspace.name,
     LOOM_WORKSPACE_ID: workspace.id,
     LOOM_WORKSPACE_PATH: workspace.worktreePath,
@@ -250,8 +246,7 @@ export async function workspaceEnv(
     LOOM_PORT: workspace.port === null ? '' : String(workspace.port),
     // A container is not the user's own machine, wherever its host happens to be.
     LOOM_IS_LOCAL: workspace.runtime === 'container' ? '0' : '1',
-    // User variables last; LOOM_* names are reserved, so nothing above can be shadowed.
-    ...(bot ? {} : await envOverlay(project.id, workspace.ownerId)),
+    ...configuredEnv,
     ...(await loginEnvironment(workspace)),
     ...(bot
       ? {
@@ -262,6 +257,7 @@ export async function workspaceEnv(
         }
       : {})
   }
+  return { env, configuredEnv }
 }
 
 /**
@@ -319,13 +315,8 @@ export async function createWorkspace({
     coordinatorSessions
   }
   try {
-    // Count and insert atomically so two concurrent creates cannot both pass
-    // the per-project cap.
     db.transaction(() => {
       beforeInsert?.()
-      if (countWorkspaces(db, projectId, ownerId) >= MAX_WORKSPACES_PER_PROJECT) {
-        throw new WorkspaceLimitError(project.name, MAX_WORKSPACES_PER_PROJECT)
-      }
       insertWorkspace(db, workspace, modes)
     })()
   } catch (err) {

@@ -60,7 +60,7 @@ import {
   waitForWorkspaceSettled,
   setWorkspaceRemovalSink,
   WorkspaceNotReadyError,
-  workspaceEnv
+  workspaceEnvironment
 } from '../workspace/bootstrap'
 import { eventsToMarkdown } from '../export/markdown'
 import {
@@ -1271,7 +1271,8 @@ async function sendPreparedTurn(
       const runtime = runtimeFor(gate, loomDataRoot)
       await runtime.ensureRunning()
       if (!current()) return
-      let env = await workspaceEnv(db, row.workspace_id)
+      const { env: workspaceEnv, configuredEnv } = await workspaceEnvironment(db, row.workspace_id)
+      let env = workspaceEnv
       delete env.LOOM_MESSAGE_URL
       delete env.LOOM_MESSAGE_TOKEN
       delete env.LOOM_SUBAGENT_URL
@@ -1344,6 +1345,7 @@ async function sendPreparedTurn(
           systemPromptAppend,
           resumeId: row.provider_session_id ?? undefined,
           env,
+          configuredEnv,
           modes: workspaceModes(db, row.workspace_id)
         },
         runtime

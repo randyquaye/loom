@@ -384,6 +384,39 @@ body[data-modality='keyboard'] .project-prompts-footer :focus-visible {
 .settings-name.env-name {
   font-family: var(--mono);
   text-transform: none;
+  overflow-wrap: anywhere;
+}
+
+.env-row {
+  flex-wrap: wrap;
+}
+
+.env-row .settings-provider {
+  flex-basis: 9rem;
+}
+
+.env-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.env-reveal .modal-title {
+  overflow-wrap: anywhere;
+}
+
+.env-value {
+  max-height: 40vh;
+  overflow: auto;
+  margin: 0;
+  padding: var(--s-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-2);
+  background: var(--surface-1);
+  font: var(--fs-sm) var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .settings-location {

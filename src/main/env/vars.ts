@@ -101,6 +101,16 @@ export async function setEnvVar(
   await secrets().setRaw(envKey(scope, projectId, name, owner), value)
 }
 
+export async function getEnvVar(
+  scope: EnvScope,
+  projectId: string | null,
+  name: string,
+  owner: EnvOwner = null
+): Promise<string | null> {
+  assertEnvName(name)
+  return secrets().getRaw(envKey(scope, projectId, name, owner))
+}
+
 export async function deleteEnvVar(
   scope: EnvScope,
   projectId: string | null,
@@ -110,19 +120,20 @@ export async function deleteEnvVar(
   await secrets().deleteRaw(envKey(scope, projectId, name, owner))
 }
 
-/** Global first, then project overriding same-named entries; decrypted for injection only. */
+/** Global first, then project overriding same-named entries. */
 export async function envOverlay(projectId: string, owner: EnvOwner = null): Promise<Record<string, string>> {
-  const out: Record<string, string> = {}
+  const entries: [string, string][] = []
   for (const scope of ['global', 'project'] as const) {
-    for (const row of await listEnvVars(scope, projectId, owner)) {
-      const value = await secrets().getRaw(envKey(scope, projectId, row.name, owner))
-      if (value !== null) out[row.name] = value
+    const prefix = prefixFor(scope, projectId, owner)
+    for (const key of await secrets().listRaw(prefix)) {
+      const value = await secrets().getRaw(key)
+      if (value !== null) entries.push([key.slice(prefix.length), value])
     }
   }
-  return out
+  return Object.fromEntries(entries)
 }
 
-/** Names only, for prompts and context files: values never leave the process environment. */
+/** Names only, for prompts and context files. */
 export async function envNames(projectId: string, owner: EnvOwner = null): Promise<string[]> {
   return Object.keys(await envOverlay(projectId, owner)).sort()
 }
