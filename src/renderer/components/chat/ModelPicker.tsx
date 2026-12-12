@@ -31,12 +31,14 @@ export function ModelPicker({
   model,
   effort,
   onPick,
+  allowAntigravity = true,
   mode = 'compose'
 }: {
   backend: BackendId
   model: string
   effort: Effort
   onPick(backend: BackendId, model: string, effort: Effort): void
+  allowAntigravity?: boolean
   mode?: 'compose' | 'fork'
 }) {
   const [open, setOpen] = useState(false)
@@ -62,7 +64,8 @@ export function ModelPicker({
   const rows = useMemo<Row[]>(() => {
     // Labels resolve once a catalog loads; a failed catalog shows the raw model id.
     const label = (b: BackendId, m: string) => modelsByBackend[b]?.find((d) => d.id === m)?.label ?? m
-    const list: Row[] = loadout.map((e, i) => ({
+    const available = allowAntigravity ? loadout : loadout.filter((e) => e.backend !== 'antigravity')
+    const list: Row[] = available.map((e, i) => ({
       ...e,
       label: label(e.backend, e.model),
       tag: i === 0 ? 'default' : null
@@ -73,10 +76,12 @@ export function ModelPicker({
       list.unshift({ ...live, label: label(backend, model), tag: 'current' })
     }
     return list
-  }, [modelsByBackend, loadout, forking, backend, model, effort])
+  }, [modelsByBackend, loadout, forking, backend, model, effort, allowAntigravity])
 
   const activeIndex = Math.min(active, Math.max(rows.length - 1, 0))
-  const failed = BACKEND_IDS.filter((b) => modelErrorByBackend[b] !== undefined)
+  const failed = BACKEND_IDS.filter(
+    (b) => (allowAntigravity || b !== 'antigravity') && modelErrorByBackend[b] !== undefined
+  )
   const catalogFailed = modelErrorByBackend[backend] !== undefined
   // An empty model means the start composer is still waiting on its catalog.
   let pillLabel = current?.label ?? model

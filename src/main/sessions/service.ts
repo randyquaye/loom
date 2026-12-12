@@ -283,11 +283,13 @@ export function createSession(
   parentSessionId?: string
 ): SessionRow {
   assertSessionCapacity(db, input.workspaceId)
+  const workspace = getWorkspace(db, input.workspaceId)
+  const backend = getBackend(input.backend)
+  if (input.backend === 'antigravity' && (workspace?.runtime === 'container' || backend === undefined)) {
+    throw new Error('Antigravity requires a local workspace')
+  }
   // A loop backend executes its tools inside Loom's own process, which is outside the container.
-  if (
-    getWorkspace(db, input.workspaceId)?.runtime === 'container' &&
-    getBackend(input.backend)?.kind === 'loop'
-  ) {
+  if (workspace?.runtime === 'container' && backend?.kind === 'loop') {
     throw new Error(`${input.backend} cannot run in a container workspace; use Claude or Codex`)
   }
   const row: SessionRow = {

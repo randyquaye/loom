@@ -1,8 +1,8 @@
 import { z } from 'zod'
 import { questionAnswer, type AgentEvent, type QuestionAnswer } from './events'
 import { MAX_ATTACHMENTS, MAX_INSTANCE_INSTRUCTION_CHARS, MAX_PROJECT_INSTRUCTION_CHARS } from './limits'
-import { CLAUDE_MODES, CODEX_MODES, EFFORTS } from './models'
-import type { AgentModes, AuthStatus, BackendId, Effort, ModelDescriptor } from './models'
+import { BACKEND_IDS, CLAUDE_MODES, CODEX_MODES, EFFORTS } from './models'
+import type { AgentModes, AuthStatus, BackendId, Effort, ModelDescriptor, ProviderSecretId } from './models'
 import type { Notification } from './notifications'
 import { presentationContext, type PresentationContext } from './presentation'
 import type { DesktopUpdateStatus } from './desktop-updates'
@@ -451,9 +451,9 @@ export interface SessionPromptInput {
 export interface IpcContract {
   'app:ping': { in: void; out: 'pong' }
 
-  'secrets:has': { in: { provider: BackendId }; out: SecretPresence }
-  'secrets:set': { in: { provider: BackendId; value: string }; out: void }
-  'secrets:delete': { in: { provider: BackendId }; out: void }
+  'secrets:has': { in: { provider: ProviderSecretId }; out: SecretPresence }
+  'secrets:set': { in: { provider: ProviderSecretId; value: string }; out: void }
+  'secrets:delete': { in: { provider: ProviderSecretId }; out: void }
 
   'providers:status': { in: void; out: Record<BackendId, AuthStatus> }
   'providers:models': { in: { backend: BackendId }; out: ModelDescriptor[] }
@@ -701,7 +701,8 @@ const relPath = z
   .max(4096)
   .refine((p) => !p.startsWith('/') && !p.includes('..'), 'path must be workspace-relative')
 const checkpointId = z.string().regex(/^cp-\d+-[0-9a-f]{8}$/)
-const backend = z.enum(['codex', 'claude', 'gemini', 'qwen'])
+const backend = z.enum(BACKEND_IDS)
+const providerSecret = backend.exclude(['antigravity'])
 const effort = z.enum(EFFORTS)
 const envScope = z.enum(['global', 'project'])
 const workspaceName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/)
@@ -709,9 +710,9 @@ const workspaceName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/)
 /** Runtime validation for every channel input; TypeScript types do not exist at runtime. */
 export const ipcSchemas = {
   'app:ping': z.undefined(),
-  'secrets:has': z.object({ provider: backend }),
-  'secrets:set': z.object({ provider: backend, value: z.string().min(1).max(4096) }),
-  'secrets:delete': z.object({ provider: backend }),
+  'secrets:has': z.object({ provider: providerSecret }),
+  'secrets:set': z.object({ provider: providerSecret, value: z.string().min(1).max(4096) }),
+  'secrets:delete': z.object({ provider: providerSecret }),
   'providers:status': z.undefined(),
   'providers:models': z.object({ backend }),
   'integrations:status': z.undefined(),
@@ -1069,9 +1070,9 @@ export interface CommentRow {
 export interface LoomApi {
   ping(): Promise<'pong'>
   secrets: {
-    has(provider: BackendId): Promise<SecretPresence>
-    set(provider: BackendId, value: string): Promise<void>
-    delete(provider: BackendId): Promise<void>
+    has(provider: ProviderSecretId): Promise<SecretPresence>
+    set(provider: ProviderSecretId, value: string): Promise<void>
+    delete(provider: ProviderSecretId): Promise<void>
   }
   providers: {
     status(): Promise<Record<BackendId, AuthStatus>>

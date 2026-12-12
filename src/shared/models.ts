@@ -1,11 +1,12 @@
-export type BackendId = 'codex' | 'claude' | 'gemini' | 'qwen'
-export const BACKEND_IDS: BackendId[] = ['codex', 'claude', 'gemini', 'qwen']
+export const BACKEND_IDS = ['codex', 'claude', 'gemini', 'qwen', 'antigravity'] as const
+export type BackendId = (typeof BACKEND_IDS)[number]
 
 /** Integrations whose credential Loom stores itself, unlike the CLI-owned logins. */
 export type IntegrationId = 'linear' | 'elevenlabs'
 
 /** Everything the encrypted secret store may hold: provider API keys plus integration keys. */
-export type SecretId = BackendId | IntegrationId
+export type ProviderSecretId = Exclude<BackendId, 'antigravity'>
+export type SecretId = ProviderSecretId | IntegrationId
 
 /** Single source for both the union and the IPC zod enum, so they cannot drift apart. */
 export const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const
