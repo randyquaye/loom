@@ -28,6 +28,7 @@ export const EFFORT_LABELS: Record<Effort, string> = {
 export function contextWindowFor(model: string): number {
   if (/gemini/.test(model)) return 1_000_000
   if (/qwen/.test(model)) return 128_000
+  if (model === 'gpt-6.3-astra') return 272_000
   if (/gpt-6/.test(model)) return 400_000
   if (/gpt-/.test(model)) return 256_000
   return 200_000
