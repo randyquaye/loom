@@ -34,7 +34,7 @@ interface SessionsState {
   /** After the runner connection returns: refresh open workspaces' tabs and fetch what they missed. */
   catchUp(): Promise<void>
   loadModels(backend: BackendId): Promise<void>
-  /** Clear a failed catalog load and fetch it again. */
+  /** Drop the previous catalog or error and fetch it again. */
   retryModels(backend: BackendId): Promise<void>
   create(workspaceId: string, backend: BackendId, model: string, effort: Effort): Promise<SessionRow>
   send(sessionId: string, text: string): Promise<void>
@@ -350,9 +350,11 @@ export const useSessions = create<SessionsState>((set, get) => ({
   },
 
   async retryModels(backend) {
+    const modelsByBackend = { ...get().modelsByBackend }
     const modelErrorByBackend = { ...get().modelErrorByBackend }
+    delete modelsByBackend[backend]
     delete modelErrorByBackend[backend]
-    set({ modelErrorByBackend })
+    set({ modelsByBackend, modelErrorByBackend })
     await get().loadModels(backend)
   },
 

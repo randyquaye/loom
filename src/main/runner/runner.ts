@@ -336,7 +336,7 @@ export async function startRunner(config: RunnerConfig): Promise<Runner> {
   const secrets = createSecretStore(path.join(config.dataDir, 'secrets.enc'), aesGcmCipher(config.secretKey))
   setEnvSecretStore(secrets)
   setLoomDataRoot(config.dataDir)
-  registerBackends(secrets)
+  registerBackends(secrets, { local: false })
   for (const identity of config.devIdentities) ensureUser(db, { id: identity.userId, email: identity.email })
   const [onlyUser] = config.devIdentities
   if (onlyUser !== undefined && config.devIdentities.length === 1) {

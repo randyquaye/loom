@@ -410,6 +410,10 @@ body[data-modality='keyboard'] .tab-pin:focus-within .tab-close {
   background: var(--provider-gemini);
 }
 
+.tab-backend-mark[data-backend='antigravity'] {
+  background: var(--provider-antigravity);
+}
+
 .tab-backend-mark[data-backend='qwen'] {
   background: var(--provider-qwen);
 }
