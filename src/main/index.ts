@@ -31,6 +31,7 @@ import {
 } from './sessions/service'
 import { sqliteQueueStore } from './sessions/queue-store'
 import { startLocalSessionMessaging } from './sessions/local-messaging'
+import { recoverInterruptedProjectDispatches } from './projects/tools'
 import { openExternalSafe } from './shell/open'
 import { openDesktopUpdater } from './updates'
 import type { DesktopUpdater } from './updates/service'
@@ -196,6 +197,7 @@ if (!app.requestSingleInstanceLock()) {
       const db = openDb(path.join(dataDir, 'loom.db'))
       sessionDb = db
       closeInterruptedTurns(db)
+      recoverInterruptedProjectDispatches(db)
       persistQueues(sqliteQueueStore(db))
       const secrets = createSecretStore(path.join(dataDir, 'secrets.enc'), safeStorageCipher(safeStorage))
       setEnvSecretStore(secrets)

@@ -6,6 +6,7 @@ import type { AgentModes, AuthStatus, BackendId, Effort, ModelDescriptor, Provid
 import type { Notification } from './notifications'
 import { presentationContext, type PresentationContext } from './presentation'
 import type { DesktopUpdateStatus } from './desktop-updates'
+import type { DeliveryProject, DeliveryTicket } from './delivery-projects'
 import type { OrgAdminEvent, OrgInvite, OrgMember, OrgOverview, OrgRole } from './org'
 import type { CloudSignInMode } from './managed-cloud'
 import {
@@ -495,6 +496,16 @@ export interface IpcContract {
   'projects:quickstart': { in: { name: string }; out: ProjectRow }
   'projects:clone': { in: { url: string; location: string | null; overwrite: boolean }; out: ProjectRow }
   'projects:setPrompts': { in: ProjectPromptsInput; out: void }
+  'deliveryProjects:list': { in: void; out: DeliveryProject[] }
+  'deliveryProjects:tickets': { in: void; out: DeliveryTicket[] }
+  'deliveryProjects:setRetired': { in: { projectId: string; retired: boolean }; out: DeliveryProject }
+  'deliveryProjects:create': { in: { name: string }; out: DeliveryProject }
+  'deliveryProjects:link': { in: { projectId: string; workspaceId: string }; out: DeliveryProject }
+  'deliveryProjects:unlink': { in: { projectId: string; workspaceId: string }; out: DeliveryProject }
+  'deliveryProjects:start': {
+    in: { projectId: string; backend: BackendId; model: string; effort: Effort }
+    out: SessionRow
+  }
 
   'instructions:get': { in: { scope: InstructionScope; projectId: string | null }; out: string }
   'instructions:set': {
@@ -785,6 +796,13 @@ export const ipcSchemas = {
     codeReview: z.string().max(8000).nullable(),
     fixErrors: z.string().max(8000).nullable()
   }),
+  'deliveryProjects:list': z.undefined(),
+  'deliveryProjects:tickets': z.undefined(),
+  'deliveryProjects:setRetired': z.object({ projectId: id, retired: z.boolean() }),
+  'deliveryProjects:create': z.object({ name: z.string().trim().min(1).max(80) }),
+  'deliveryProjects:link': z.object({ projectId: id, workspaceId: id }),
+  'deliveryProjects:unlink': z.object({ projectId: id, workspaceId: id }),
+  'deliveryProjects:start': z.object({ projectId: id, backend, model: z.string().min(1).max(128), effort }),
   'instructions:get': z.object({
     scope: z.enum(['instance', 'project']),
     projectId: z.string().max(64).nullable()
@@ -1128,6 +1146,15 @@ export interface LoomApi {
     quickstart(name: string): Promise<ProjectRow>
     clone(url: string, location: string | null, overwrite: boolean): Promise<ProjectRow>
     setPrompts(input: ProjectPromptsInput): Promise<void>
+  }
+  deliveryProjects: {
+    list(): Promise<DeliveryProject[]>
+    tickets(): Promise<DeliveryTicket[]>
+    setRetired(projectId: string, retired: boolean): Promise<DeliveryProject>
+    create(name: string): Promise<DeliveryProject>
+    link(projectId: string, workspaceId: string): Promise<DeliveryProject>
+    unlink(projectId: string, workspaceId: string): Promise<DeliveryProject>
+    start(input: IpcContract['deliveryProjects:start']['in']): Promise<SessionRow>
   }
   instructions: {
     get(scope: InstructionScope, projectId: string | null): Promise<string>

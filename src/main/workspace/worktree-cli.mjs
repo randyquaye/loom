@@ -2,15 +2,22 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
+  closeSync,
+  constants,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   realpathSync,
   renameSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 const commandHelp = {
   worktree: {
@@ -29,6 +36,23 @@ const commandHelp = {
   secret: {
     request: ['NAME PURPOSE', 'Ask the user for an ad hoc private value for this session.'],
     run: ['NAME -- COMMAND [ARGS...]', 'Pass the approved value to a command and redact its output.']
+  },
+  project: {
+    list: ['', 'List the Project’s repositories, linked workspaces, and tickets.'],
+    plan: [
+      '--workspace ID (--text TEXT|--task-file PATH) --criteria TEXT [--after ID] [--state backlog|todo] [--id UUID]',
+      'Save a Project ticket for later without starting a session.'
+    ],
+    start: ['--ticket ID', 'Start a saved Project ticket in its linked workspace.'],
+    dispatch: [
+      '--workspace ID (--text TEXT|--task-file PATH) --criteria TEXT [--after ID] [--backend codex|claude] [--model NAME] [--effort EFFORT] [--id UUID]',
+      'Assign a ticket to a new worker session in the linked workspace.'
+    ],
+    accept: ['--ticket ID --evidence TEXT', 'Accept a completed ticket and record its evidence.'],
+    'create-workspace': [
+      '--repository ID --name NAME --base REF [--id UUID]',
+      'Create and link a workspace in an eligible Project repository.'
+    ]
   },
   subagent: {
     spawn: [
@@ -74,6 +98,11 @@ const groupNotes = {
     'Text is limited to 16 KiB. Retry uncertain acceptance with the same --id and unchanged content.'
   ],
   secret: ['Use from an active personal session. Commands run without a shell or interactive input.'],
+  project: [
+    'Project commands require a Coordinator session.',
+    'A stored receipt confirms acceptance. Use list to check work and results.',
+    'If a request is interrupted, retry it with the same arguments and any reported --id.'
+  ],
   subagent: [
     'Parent-only controls: credentials can also exist in owned children; they do not grant parent rights.',
     'Mutations require an active, unpaused parent turn. Only the recorded parent can direct its children.',
@@ -98,6 +127,11 @@ const examples = {
     'loom message reply --message MESSAGE_ID --text "Review complete; findings are in .context/review.txt."'
   ],
   secret: ['loom secret request API_TOKEN "Read the account profile"'],
+  project: [
+    'loom project list',
+    'loom project dispatch --workspace ID --task-file .context/ticket.md --criteria "Targeted checks pass"',
+    'loom project accept --ticket ID --evidence "Worker reported the passing check output"'
+  ],
   subagent: [
     'loom subagent spawn --backend claude --workspace isolated --title "Review login" --text "Review login changes; do not edit files."',
     'loom subagent status --to SESSION_ID',
@@ -111,9 +145,12 @@ function availability(subject) {
     worktree: ['LOOM_WORKSPACE_PATH', 'LOOM_WORKSPACE_ID', 'LOOM_SESSION_ID'],
     message: ['LOOM_MESSAGE_URL', 'LOOM_MESSAGE_TOKEN'],
     secret: ['LOOM_MESSAGE_URL', 'LOOM_MESSAGE_TOKEN'],
+    project: ['LOOM_PROJECT_URL', 'LOOM_PROJECT_TOKEN'],
     subagent: ['LOOM_SUBAGENT_URL', 'LOOM_SUBAGENT_TOKEN']
   }
-  const configured = required[subject].every((name) => process.env[name])
+  const configured =
+    (subject === 'project' && Boolean(process.env.LOOM_PROJECT_MAILBOX)) ||
+    required[subject].every((name) => process.env[name])
   return `${subject}: ${configured ? 'configured; authorization, connectivity and runtime readiness not checked' : 'unavailable; required session context is missing'}`
 }
 
@@ -125,6 +162,7 @@ function helpFor(subject, command) {
       'loom worktree --help  Create/register task checkouts; list registrations.',
       'loom message --help   Find/message peers when the user requests communication.',
       'loom secret --help    Request and use an ad hoc private value for this session.',
+      'loom project --help   Coordinate work across linked Project workspaces.',
       'loom subagent --help  Parent-only owned-child tasks and controls.',
       'Use loom help GROUP [COMMAND] or loom GROUP COMMAND --help for details.',
       ...Object.keys(commandHelp).map(availability)
@@ -245,6 +283,173 @@ async function message(command, options) {
   }
 }
 
+function readContainedFile(name) {
+  const root = realpathSync(process.env.LOOM_WORKSPACE_PATH || '')
+  const target = realpathSync(path.resolve(root, name))
+  if (!target.startsWith(root + path.sep))
+    throw new Error('Task and answer files must be inside this workspace')
+  const body = readFileSync(target)
+  if (body.length > 64 * 1024) throw new Error('Task or answer file exceeds 64 KiB')
+  return body.toString('utf8')
+}
+
+const projectTicketFlags = {
+  '--workspace': 'workspaceId',
+  '--text': 'text',
+  '--task-file': 'text',
+  '--criteria': 'criteria',
+  '--after': 'after',
+  '--id': 'id'
+}
+
+const projectFlags = {
+  list: {},
+  plan: { ...projectTicketFlags, '--state': 'state' },
+  start: { '--ticket': 'ticketId' },
+  dispatch: {
+    ...projectTicketFlags,
+    '--backend': 'backend',
+    '--model': 'model',
+    '--effort': 'effort'
+  },
+  accept: { '--ticket': 'ticketId', '--evidence': 'evidence' },
+  'create-workspace': {
+    '--repository': 'repositoryId',
+    '--name': 'name',
+    '--base': 'baseRef',
+    '--id': 'id'
+  }
+}
+
+function readProjectResponse(filename) {
+  const fd = openSync(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16 * 1024 * 1024)
+      throw new Error('Invalid Project mailbox response file.')
+    const payload = Buffer.alloc(stat.size + 1)
+    let length = 0
+    while (length < payload.length) {
+      const read = readSync(fd, payload, length, payload.length - length, length)
+      if (read === 0) break
+      length += read
+    }
+    if (length !== stat.size) throw new Error('Project mailbox response changed while reading.')
+    const reply = JSON.parse(payload.toString('utf8', 0, length))
+    if (!Number.isInteger(reply?.status) || !Object.hasOwn(reply, 'body'))
+      throw new Error('Invalid Project mailbox reply.')
+    return reply
+  } finally {
+    closeSync(fd)
+  }
+}
+
+async function projectMailbox(mailbox, payload) {
+  const root = process.env.LOOM_WORKSPACE_PATH
+  if (!root) throw new Error('Project mailbox requires a workspace directory.')
+  const context = path.join(realpathSync(root), '.context')
+  const original = lstatSync(mailbox)
+  if (
+    !original.isDirectory() ||
+    realpathSync(mailbox) !== mailbox ||
+    path.dirname(mailbox) !== context ||
+    !path.basename(mailbox).startsWith('.project-mailbox-')
+  )
+    throw new Error('Invalid Project mailbox directory.')
+  const id = randomUUID()
+  const temporary = path.join(mailbox, `${id}.request.tmp`)
+  const request = path.join(mailbox, `${id}.request.json`)
+  const response = path.join(mailbox, `${id}.response.json`)
+  const deadline = Date.now() + 30_000
+  try {
+    writeFileSync(temporary, payload, { mode: 0o600, flag: 'wx' })
+    renameSync(temporary, request)
+    while (Date.now() < deadline) {
+      try {
+        return readProjectResponse(response)
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+        const current = lstatSync(mailbox)
+        if (current.dev !== original.dev || current.ino !== original.ino)
+          throw new Error('Project mailbox was replaced.')
+      }
+      await delay(50)
+    }
+    throw new Error('Project mailbox timed out.')
+  } finally {
+    try {
+      const current = lstatSync(mailbox)
+      if (current.dev === original.dev && current.ino === original.ino && realpathSync(mailbox) === mailbox) {
+        for (const filename of [temporary, request, response]) {
+          try {
+            unlinkSync(filename)
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+}
+
+async function project(command, options) {
+  const url = process.env.LOOM_PROJECT_URL
+  const token = process.env.LOOM_PROJECT_TOKEN
+  const mailbox = process.env.LOOM_PROJECT_MAILBOX
+  if (!mailbox && (!url || !token)) throw new Error('Project commands are unavailable in this session')
+  const flags = projectFlags[command]
+  const body = { operation: command }
+  for (let i = 0; i < options.length; i += 2) {
+    const [option, value] = [options[i], options[i + 1]]
+    if (!Object.hasOwn(flags, option) || !value?.trim() || Object.hasOwn(body, flags[option]))
+      throw new Error(helpFor('project', command))
+    body[flags[option]] = option === '--task-file' ? readContainedFile(value) : value
+  }
+  if (
+    (['dispatch', 'plan'].includes(command) && (!body.workspaceId || !body.text?.trim() || !body.criteria)) ||
+    (command === 'start' && !body.ticketId) ||
+    (command === 'accept' && (!body.ticketId || !body.evidence)) ||
+    (command === 'create-workspace' && (!body.repositoryId || !body.name || !body.baseRef))
+  )
+    throw new Error(helpFor('project', command))
+  if (body.backend && !['codex', 'claude'].includes(body.backend))
+    throw new Error('Backend must be codex or claude')
+  if (body.id && !/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(body.id))
+    throw new Error('The operation ID must be a UUID')
+  if (['dispatch', 'plan', 'create-workspace'].includes(command)) body.id ??= randomUUID()
+  const payload = JSON.stringify(body)
+  const retry = body.id ? `--id ${body.id} and unchanged arguments` : 'the same arguments'
+  if (mailbox) {
+    const reply = await projectMailbox(mailbox, payload).catch(() => null)
+    if (reply !== null) {
+      if (reply.status < 200 || reply.status >= 300 || reply.body?.error)
+        throw new Error(reply.body?.error ?? 'Project command was refused')
+      return reply.body
+    }
+    if (!url || !token) throw new Error(`Project mailbox failed. Retry with ${retry}.`)
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let response
+    let result
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: payload,
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000)
+      })
+      result = await response.json()
+    } catch {
+      if (attempt === 0) continue
+      throw new Error(`Project connection failed. Retry with ${retry}.`)
+    }
+    if (!response.ok || result?.error) {
+      const reason = result?.error ?? 'Project command was refused'
+      throw new Error(!mailbox && attempt === 0 ? reason : `${reason}. Retry with ${retry}.`)
+    }
+    return result
+  }
+}
+
 async function subagent(command, options) {
   const url = process.env.LOOM_SUBAGENT_URL
   const token = process.env.LOOM_SUBAGENT_TOKEN
@@ -285,15 +490,6 @@ async function subagent(command, options) {
     flags.set(options[i], options[i + 1])
   }
   if (flags.has('--text') && flags.has('--task-file')) throw new Error('Choose text or a task file')
-  function readContainedFile(name) {
-    const root = realpathSync(process.env.LOOM_WORKSPACE_PATH || '')
-    const target = realpathSync(path.resolve(root, name))
-    if (!target.startsWith(root + path.sep))
-      throw new Error('Task and answer files must be inside this workspace')
-    const body = readFileSync(target)
-    if (body.length > 64 * 1024) throw new Error('Task or answer file exceeds 64 KiB')
-    return body.toString('utf8')
-  }
   const body = { operation: command }
   for (const [name, value] of flags) {
     if (name === '--task-file') body.text = readContainedFile(value)
@@ -389,6 +585,7 @@ function main(args) {
   // Option values such as --text '--help' are data, not help requests.
   if (options.some((value, index) => index % 2 === 0 && isHelp(value))) return helpFor(subject, command)
   if (subject === 'message') return message(command, options)
+  if (subject === 'project') return project(command, options)
   if (subject === 'subagent') return subagent(command, options)
   const root = realpathSync(process.env.LOOM_WORKSPACE_PATH || '')
   const workspaceId = process.env.LOOM_WORKSPACE_ID

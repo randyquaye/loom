@@ -94,10 +94,10 @@ export function Conversations() {
             className="dropdown-trigger"
             aria-haspopup="menu"
             aria-expanded={filterOpen}
-            aria-label="Project filter"
+            aria-label="Repository filter"
             onClick={() => setFilterOpen((open) => !open)}
           >
-            <span className="grow">{filterProject?.name ?? 'All projects'}</span>
+            <span className="grow">{filterProject?.name ?? 'All repositories'}</span>
             <span className="dropdown-caret" aria-hidden="true" />
           </button>
           <Popover
@@ -113,7 +113,7 @@ export function Conversations() {
               className="list-option popover-item"
               onClick={() => pickFilter(null)}
             >
-              <span className="grow">All projects</span>
+              <span className="grow">All repositories</span>
               {filterProject === null && (
                 <span className="dropdown-check" aria-hidden="true">
                   ✓

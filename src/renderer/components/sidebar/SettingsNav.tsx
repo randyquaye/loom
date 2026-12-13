@@ -105,7 +105,7 @@ export function SettingsNav() {
           <NavRow key={row.page} {...row} />
         ))}
       </div>
-      <div className="section-label">Projects</div>
+      <div className="section-label">Repositories</div>
       <div className="project-block">
         {projects
           .filter((p) => !p.id.startsWith('loom-bot-project:'))
@@ -118,7 +118,7 @@ export function SettingsNav() {
             />
           ))}
       </div>
-      {projects.length === 0 && <div className="side-empty">No projects yet</div>}
+      {projects.length === 0 && <div className="side-empty">No repositories yet</div>}
     </nav>
   )
 }

@@ -37,7 +37,7 @@ const FLOWS: { key: keyof Prompts; title: string; description: string; placehold
     {
       key: 'general',
       title: 'General (recovery)',
-      description: 'Not yet merged. Shorten this text or Project instructions, then save to retry.',
+      description: 'Shorten this text or the repository instructions, then save to retry the merge.',
       placeholder: '',
       rows: 3
     }
@@ -51,7 +51,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
   if (project === undefined) {
     return (
       <section className="settings-section">
-        <p className="settings-note">That project no longer exists.</p>
+        <p className="settings-note">That repository no longer exists in Loom.</p>
       </section>
     )
   }
@@ -63,7 +63,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
         key={`env-${project.id}`}
         scope="project"
         projectId={project.id}
-        intro={`Available to new agent processes, terminals and run actions in ${project.name}. Project values override global values.`}
+        intro={`Available to new agent processes, terminals and run actions in ${project.name}. Repository values override global values.`}
       />
       {cloud && project.remoteUrl !== null && (
         <EnvVarList
@@ -71,15 +71,15 @@ export function ProjectPage({ projectId }: { projectId: string }) {
           cloud
           scope="project"
           projectId={project.id}
-          intro={`Available to new agent processes, terminals and run actions in ${project.name}'s cloud workspaces. Project values override global cloud values.`}
+          intro={`Available to new agent processes, terminals and run actions in ${project.name}'s cloud workspaces. Repository values override global cloud values.`}
         />
       )}
       <InstructionsEditor
         key={`instructions-${project.id}-${project.customPromptGeneral === null ? 'merged' : 'recovery'}`}
         scope="project"
         projectId={project.id}
-        label="Project instructions"
-        hint="Project guidance for new sessions. Existing sessions keep their saved instructions."
+        label="Repository instructions"
+        hint="Repository guidance for new sessions. Existing sessions keep their saved instructions."
       />
     </>
   )

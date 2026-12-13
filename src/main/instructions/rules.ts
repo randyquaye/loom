@@ -48,3 +48,11 @@ export const LOOM_CONTAINER_WORKSPACE_RULES = [
   '  do not post to external services or open network mutations unless the user',
   '  explicitly asks; do not commit unless asked.'
 ].join('\n')
+
+export const LOOM_PROJECT_WORKSPACE_RULES = [
+  '## Loom Project workspace',
+  '',
+  '- Use .context/ for Project files and any turn attachments referenced by the user.',
+  '- Use the Project tools to assign work in linked repository workspaces.',
+  '- Do not post to external services, push, or commit unless the user explicitly asks.'
+].join('\n')

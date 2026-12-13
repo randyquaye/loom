@@ -1,0 +1,39 @@
+.sidebar .project-view-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  border: 0;
+  background: transparent;
+}
+
+.sidebar .project-view-trigger:hover,
+.sidebar .project-view-trigger[aria-expanded='true'] {
+  color: var(--text);
+}
+
+.sidebar .project-view-trigger .dropdown-caret {
+  width: 6px;
+  height: 6px;
+  translate: 0 -1px;
+}
+
+.sidebar .ws-item.project-workspace .ws-row {
+  text-align: left;
+  padding-right: var(--s-2);
+}
+
+.sidebar .project-workspace[data-actions='true'] .ws-row {
+  padding-right: 26px;
+}
+
+.project-workspace-repository {
+  min-width: 0;
+  max-width: 45%;
+  padding: 0 var(--s-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  background: var(--surface-2);
+}
