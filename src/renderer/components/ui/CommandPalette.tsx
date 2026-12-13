@@ -60,6 +60,12 @@ function useCommands(): Command[] {
     const commands: Command[] = [
       { id: 'home', group: 'Navigate', label: 'Go to Home', run: () => ui.navigate({ name: 'home' }) },
       {
+        id: 'tickets',
+        group: 'Navigate',
+        label: 'Open Tickets',
+        run: () => ui.navigate({ name: 'tickets' })
+      },
+      {
         id: 'settings',
         group: 'Navigate',
         label: 'Open Settings',
@@ -74,7 +80,7 @@ function useCommands(): Command[] {
           hint: projectName(w.projectId),
           run: () => ui.navigate({ name: 'workspace', workspaceId: w.id })
         })),
-      { id: 'new-project', group: 'Create', label: 'New project', run: ui.openAddProject }
+      { id: 'new-project', group: 'Create', label: 'Add repository', run: ui.openAddProject }
     ]
 
     if (currentProjectId !== null) {

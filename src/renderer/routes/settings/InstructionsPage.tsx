@@ -7,7 +7,7 @@ export function InstructionsPage() {
       scope="instance"
       projectId={null}
       label="Instance instructions"
-      hint="Markdown appended to every agent session on this machine, whatever the project."
+      hint="Markdown appended to every agent session on this machine."
     />
   )
 }

@@ -67,7 +67,10 @@ export function Settings() {
     projectId === null ? undefined : s.projects.find((p) => p.id === projectId)?.name
   )
   const head = isProjectPage(page)
-    ? { title: projectName ?? 'Project', description: 'Custom instructions sent to the agent for each flow.' }
+    ? {
+        title: projectName ?? 'Repository',
+        description: 'Custom instructions sent to the agent for each flow.'
+      }
     : PAGE_HEAD[page]
 
   return (

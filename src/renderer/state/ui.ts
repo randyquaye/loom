@@ -27,9 +27,13 @@ export const DEFAULT_SETTINGS_PAGE: SettingsPage = 'preferences'
 export type Route =
   | { name: 'home' }
   | { name: 'conversations' }
+  | { name: 'tickets' }
   | { name: 'workspace'; workspaceId: string }
+  | { name: 'project-coordinator'; projectId: string }
   | { name: 'notifications' }
   | { name: 'settings'; page?: SettingsPage }
+
+export type SidebarView = 'repositories' | 'projects'
 
 export interface ModalFlags {
   /** Project the New Workspace modal opens on; '' opens it with no project chosen; null is closed. */
@@ -69,6 +73,8 @@ const EMPTY_HOME_DRAFT: HomeWorkspaceDraft = {
 
 interface UiState {
   route: Route
+  sidebarView: SidebarView
+  setSidebarView(view: SidebarView): void
   homeWorkspaceDraft: HomeWorkspaceDraft
   updateHomeWorkspaceDraft(patch: Partial<HomeWorkspaceDraft>): void
   resetHomeWorkspaceDraft(): void
@@ -123,6 +129,8 @@ let voiceEnabledBeforeMode: boolean | null = null
 
 export const useUi = create<UiState>((set, get) => ({
   route: { name: 'home' },
+  sidebarView: 'repositories',
+  setSidebarView: (sidebarView) => set({ sidebarView }),
   homeWorkspaceDraft: EMPTY_HOME_DRAFT,
   updateHomeWorkspaceDraft: (patch) =>
     set((state) => ({ homeWorkspaceDraft: { ...state.homeWorkspaceDraft, ...patch } })),

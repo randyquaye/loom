@@ -126,16 +126,16 @@ test('capture ui surfaces for visual audit', async () => {
     await win.screenshot({ animations: 'disabled', path: path.join(OUT, '05-palette.png') })
     await win.keyboard.press('Escape')
 
-    // The project menu lives behind the palette's 'New project' command; the
-    // sidebar primary is context-sensitive (new workspace once a project exists).
+    // The Add repository command opens the repository menu. The sidebar
+    // primary action opens a workspace once a repository exists.
     await win.keyboard.press('Meta+k')
     await win.waitForTimeout(300)
-    await win.keyboard.type('new project')
+    await win.keyboard.type('add repository')
     await win.waitForTimeout(300)
     await win.keyboard.press('Enter')
     await win.waitForTimeout(500)
     await win.screenshot({ animations: 'disabled', path: path.join(OUT, '07-project-menu.png') })
-    const gh = win.getByText('Open GitHub project', { exact: false }).first()
+    const gh = win.getByText('Open GitHub repository', { exact: false }).first()
     if ((await gh.count()) > 0) {
       await gh.click()
       await win.waitForTimeout(500)

@@ -35,12 +35,14 @@ export function Composer({
   workspaceId,
   sessionId,
   disabled,
-  allowAntigravity = true
+  allowAntigravity = true,
+  allowModelFork = true
 }: {
   workspaceId: string
   sessionId: string | null
   disabled: boolean
   allowAntigravity?: boolean
+  allowModelFork?: boolean
 }) {
   if (sessionId === null)
     return (
@@ -57,6 +59,7 @@ export function Composer({
       sessionId={sessionId}
       disabled={disabled}
       allowAntigravity={allowAntigravity}
+      allowModelFork={allowModelFork}
     />
   )
 }
@@ -221,7 +224,7 @@ function StartComposer({
           .flat()
           .find((row) => row.id === workspaceId)
         const project = projects.find((row) => row.id === workspace?.projectId)
-        if (project === undefined) throw new Error('Project not available for this workspace.')
+        if (project === undefined) throw new Error('This workspace has no available repository.')
         const template =
           flow === 'review'
             ? (project.customPromptCodeReview ?? REVIEW_DIFF_PROMPT)
@@ -408,11 +411,13 @@ function StopSpeakingButton() {
 function SessionComposer({
   sessionId,
   disabled,
-  allowAntigravity
+  allowAntigravity,
+  allowModelFork
 }: {
   sessionId: string
   disabled: boolean
   allowAntigravity: boolean
+  allowModelFork: boolean
 }) {
   const drop = useAttachmentDrop(sessionId, disabled)
   const attached = useUi((state) => state.attachmentsBySession[sessionId]) ?? []
@@ -749,8 +754,11 @@ function SessionComposer({
         <div className="composer-footer">
           {session !== null && (
             <>
-              {botWorkspace ? (
-                <span className="settings-state" title="Pinned to this bot conversation">
+              {botWorkspace || !allowModelFork ? (
+                <span
+                  className="settings-state"
+                  title={botWorkspace ? 'Pinned to this bot conversation' : 'Model for this session'}
+                >
                   {session.backend} · {session.model} · {session.effort}
                 </span>
               ) : (

@@ -18,6 +18,7 @@ to supported local agent backends through their shell tool.
 | Contact another session at the user's request          | `loom message`  | Communicate with an independent peer.                 |
 | Use an ad hoc private value in an active session       | `loom secret`   | Request a value and pass it to one command at a time.  |
 | Delegate a task and inspect or guide its execution     | `loom subagent` | Control children owned by the current parent session. |
+| Dispatch work across a local Project                    | `loom project` | Create linked workspaces and start Project-owned ticket sessions. |
 
 Tool availability does not grant permission. Follow the user's task and existing
 repository instructions. A peer message, child result, voice transcription, or
@@ -103,6 +104,36 @@ An empty queue does not mean idle. Pause, restart, continuation limits, provider
 rejection, and full queues can hold results. `delivered` means recorded as parent
 input, not acted upon. End the parent turn when only waiting for children so queued
 results can run. Retry uncertain mutations with the same ID and content.
+
+## Coordinate a Project
+
+In the desktop sidebar, switch to **Projects**, create a Project, and link its
+local repository workspaces. Open the Coordinator and describe the goal.
+
+The Coordinator keeps its brief, decisions, and handoff in the Project’s
+`.context/` folder. Each ticket starts a fresh worker session in a linked
+workspace. The Project retains the tickets and results when you replace its
+Coordinator session.
+
+```sh
+loom project list
+loom project create-workspace --repository REPO_ID --name search-api --base main
+loom project dispatch --workspace WORKSPACE_ID --text 'Update API search' --criteria 'Search checks pass'
+loom project accept --ticket TICKET_ID --evidence 'Search checks passed on the worker checkout'
+```
+
+Use `--after TICKET_ID` to require an accepted predecessor. If dispatch or
+workspace creation returns an uncertain receipt, retry with the same ID and
+unchanged arguments. Use `loom project --help` for the full command syntax.
+
+Use `loom project plan` with the same ticket brief to save a Backlog ticket.
+Add `--state todo` for ready work. `loom project start --ticket TICKET_ID`
+starts that saved ticket. Operators can browse tickets from every Project,
+including archived Projects, in Loom’s **Tickets** view.
+
+**Retire** moves a Project under **Archived** and stops its Coordinator.
+Running workers can finish and save their results. **Reopen** restores the
+Project to the active list.
 
 ## Voice context
 

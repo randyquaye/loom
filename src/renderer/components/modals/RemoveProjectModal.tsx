@@ -61,7 +61,7 @@ export function RemoveProjectModal({ project, onClose }: { project: ProjectRow; 
   return (
     <Modal
       open
-      title="Remove project"
+      title="Remove repository"
       className="project-remove"
       onClose={onClose}
       footer={

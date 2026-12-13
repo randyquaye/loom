@@ -431,7 +431,7 @@ function PrState({
         </div>
       )
     case 'no-remote':
-      return <div className="nw-empty">This project has no GitHub remote.</div>
+      return <div className="nw-empty">This repository has no GitHub remote.</div>
     case 'not-installed':
     case 'not-authenticated':
       return (

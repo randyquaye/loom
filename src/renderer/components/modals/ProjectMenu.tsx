@@ -64,7 +64,7 @@ export function ProjectMenu({
       const path = await window.loom.projects.pickFolder()
       if (path === null) return null
       return addProject({ name: basename(path).slice(0, 64), source: { kind: 'local', path } })
-    }, 'Could not open project')
+    }, 'Could not open repository')
 
   function startEmpty() {
     onClose()
@@ -82,7 +82,7 @@ export function ProjectMenu({
           onClick={() => void openFolder()}
         >
           <FolderIcon />
-          <span className="grow">Open project</span>
+          <span className="grow">Open repository</span>
         </button>
         <button
           type="button"
@@ -92,7 +92,7 @@ export function ProjectMenu({
           onClick={onClone}
         >
           <GlobeIcon />
-          <span className="grow">Open GitHub project</span>
+          <span className="grow">Open GitHub repository</span>
         </button>
         <button
           type="button"
@@ -110,7 +110,7 @@ export function ProjectMenu({
             <div className="popover-label" role="presentation">
               Recents
             </div>
-            <div className="pm-recents" role="group" aria-label="Recent projects">
+            <div className="pm-recents" role="group" aria-label="Recent repositories">
               {recents.map((p) => (
                 <button
                   key={p.id}
