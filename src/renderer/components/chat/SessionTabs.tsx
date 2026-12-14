@@ -119,7 +119,11 @@ export function SessionTabs({
         .map((session) => {
           const on = chatShown && session.id === activeId
           const isRunning = running[session.id] !== undefined
-          const hasLogo = session.backend === 'claude' || session.backend === 'codex'
+          const hasLogo =
+            session.backend === 'claude' ||
+            session.backend === 'codex' ||
+            session.backend === 'gemini' ||
+            session.backend === 'antigravity'
           const children = childrenByParent[session.id] ?? []
           const childUnread = children.some((child) => (unread[child.id]?.seq ?? 0) > 0)
           return (

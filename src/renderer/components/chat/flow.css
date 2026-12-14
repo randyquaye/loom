@@ -364,7 +364,12 @@ body[data-modality='keyboard'] .tab-pin:focus-within .tab-close {
   background: var(--text-faint);
 }
 
-.tab-backend-mark:is([data-backend='codex'], [data-backend='claude']) {
+.tab-backend-mark:is(
+  [data-backend='codex'],
+  [data-backend='claude'],
+  [data-backend='gemini'],
+  [data-backend='antigravity']
+) {
   margin: 0;
   width: var(--s-4);
   height: var(--s-4);
@@ -380,12 +385,20 @@ body[data-modality='keyboard'] .tab-pin:focus-within .tab-close {
   background: url('../../assets/claude-ai.png') center / contain no-repeat;
 }
 
+.tab-backend-mark:is([data-backend='gemini'], [data-backend='antigravity']) {
+  background: url('../../assets/gemini-ai.png') center / contain no-repeat;
+}
+
 .tab-backend-mark[data-backend='claude'][data-running='true'] {
   animation: tab-claude-spin 4s linear infinite;
 }
 
-.tab-backend-mark[data-backend='codex'][data-running='true'] {
-  animation: tab-codex-pulse 1.8s ease-in-out infinite;
+.tab-backend-mark:is(
+    [data-backend='codex'],
+    [data-backend='gemini'],
+    [data-backend='antigravity']
+  )[data-running='true'] {
+  animation: tab-logo-pulse 1.8s ease-in-out infinite;
 }
 
 @keyframes tab-claude-spin {
@@ -394,7 +407,7 @@ body[data-modality='keyboard'] .tab-pin:focus-within .tab-close {
   }
 }
 
-@keyframes tab-codex-pulse {
+@keyframes tab-logo-pulse {
   0%,
   100% {
     opacity: 0.55;
@@ -404,14 +417,6 @@ body[data-modality='keyboard'] .tab-pin:focus-within .tab-close {
     opacity: 1;
     transform: scale(1);
   }
-}
-
-.tab-backend-mark[data-backend='gemini'] {
-  background: var(--provider-gemini);
-}
-
-.tab-backend-mark[data-backend='antigravity'] {
-  background: var(--provider-antigravity);
 }
 
 .tab-backend-mark[data-backend='qwen'] {
