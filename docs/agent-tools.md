@@ -107,24 +107,29 @@ results can run. Retry uncertain mutations with the same ID and content.
 
 ## Coordinate a Project
 
-In the desktop sidebar, switch to **Projects**, create a Project, and link its
-local repository workspaces. Open the Coordinator and describe the goal.
+In the desktop sidebar, switch to **Projects**, create a Project, and open its
+Coordinator. Link existing local workspaces or ask the Coordinator to create
+a local repository and its first workspace.
 
 The Coordinator keeps its brief, decisions, and handoff in the Project’s
-`.context/` folder. Each ticket starts a fresh worker session in a linked
+`.context/` folder. Open these files in the Coordinator’s **Files** panel.
+Each ticket starts a fresh worker session in a linked
 workspace. The Project retains the tickets and results when you replace its
 Coordinator session.
 
 ```sh
 loom project list
+loom project create-repository --name search-service --workspace implementation
 loom project create-workspace --repository REPO_ID --name search-api --base main
 loom project dispatch --workspace WORKSPACE_ID --text 'Update API search' --criteria 'Search checks pass'
 loom project accept --ticket TICKET_ID --evidence 'Search checks passed on the worker checkout'
 ```
 
-Use `--after TICKET_ID` to require an accepted predecessor. If dispatch or
-workspace creation returns an uncertain receipt, retry with the same ID and
-unchanged arguments. Use `loom project --help` for the full command syntax.
+Repository creation returns the repository and workspace IDs. Check
+`loom project list` for workspace readiness before dispatching. Use
+`--after TICKET_ID` to require an accepted predecessor. If setup or dispatch
+returns an uncertain receipt, retry with the same ID and unchanged arguments.
+Use `loom project --help` for the full command syntax.
 
 Use `loom project plan` with the same ticket brief to save a Backlog ticket.
 Add `--state todo` for ready work. `loom project start --ticket TICKET_ID`

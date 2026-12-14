@@ -6,14 +6,17 @@ import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import type { DeliveryTicket } from '../../shared/delivery-projects'
 import type { AgentEvent } from '../../shared/events'
+import type { ProjectRow } from '../../shared/ipc-contract'
 import { BACKEND_IDS, EFFORTS, type BackendId, type Effort } from '../../shared/models'
 import { getBackend } from '../agents/registry'
-import { getProjectOrThrow } from '../db/repos/projects'
+import { getProjectOrThrow, repoPathTaken } from '../db/repos/projects'
 import { getWorkspace, getWorkspaceOrThrow } from '../db/repos/workspaces'
 import { assertSafeBaseRef } from '../git/baseref'
+import { deleteOwnedRepo, initEmptyRepo } from '../git/projects'
 import { git } from '../git/run'
 import { closeSessionRow, createSession } from '../sessions/service'
 import { announceWorkspace, createWorkspace } from '../workspace/bootstrap'
+import { assertValidWorkspaceName } from '../workspace/name'
 import { getDeliveryProjectByCoordinator, getDeliveryProjectOrThrow, linkDeliveryWorkspace } from './store'
 
 const textField = (limit: number) => z.string().trim().min(1).max(limit)
@@ -41,6 +44,12 @@ const commandSchema = z.discriminatedUnion('operation', [
   }),
   z.strictObject({ operation: z.literal('accept'), ticketId: z.uuid(), evidence: textField(8_000) }),
   z.strictObject({
+    operation: z.literal('create-repository'),
+    id: z.uuid(),
+    name: textField(64),
+    workspaceName: textField(41)
+  }),
+  z.strictObject({
     operation: z.literal('create-workspace'),
     id: z.uuid(),
     repositoryId: textField(128),
@@ -52,7 +61,7 @@ const commandSchema = z.discriminatedUnion('operation', [
 type Command = z.infer<typeof commandSchema>
 type Dispatch = Extract<Command, { operation: 'dispatch' }>
 type Plan = Extract<Command, { operation: 'plan' }>
-type CreateWorkspace = Extract<Command, { operation: 'create-workspace' }>
+type ProvisionWorkspace = Extract<Command, { operation: 'create-repository' | 'create-workspace' }>
 
 interface Coordinator {
   id: string
@@ -418,68 +427,86 @@ export function createProjectTools({ db, dataRoot, url, active, launch, notify }
     return ticketView({ ...ticket, state: 'accepted', evidence })
   }
 
-  function workspaceReceipt(operation: WorkspaceOperation) {
+  function workspaceReceipt(operation: WorkspaceOperation, includeRepository: boolean) {
     if (operation.state === 'failed')
       throw new HTTPException(409, { message: operation.error ?? 'Workspace creation failed.' })
-    return { workspaceId: operation.workspace_id, receipt: 'stored' }
+    return {
+      workspaceId: operation.workspace_id,
+      ...(includeRepository ? { repositoryId: operation.repository_id } : {}),
+      receipt: 'stored'
+    }
   }
 
-  async function createLinkedWorkspace(source: Coordinator, command: CreateWorkspace) {
+  async function provisionWorkspace(source: Coordinator, command: ProvisionWorkspace) {
     const projectId = source.project_id
+    const creatingRepository = command.operation === 'create-repository'
     const digest = fingerprint(command)
     const previous = workspaceOperationById.get(command.id) as WorkspaceOperation | undefined
     if (previous) {
       unchanged(previous, projectId, digest)
-      return workspaceReceipt(previous)
+      return workspaceReceipt(previous, creatingRepository)
     }
-    linkedRepository(projectId, command.repositoryId)
-    const project = getProjectOrThrow(db, command.repositoryId)
-    assertSafeBaseRef(command.baseRef)
+    const repositoryId = creatingRepository ? randomUUID() : command.repositoryId
+    const name = creatingRepository ? command.workspaceName : command.name
+    const requestedBase = creatingRepository ? 'main' : command.baseRef
+    assertValidWorkspaceName(name)
+    assertSafeBaseRef(requestedBase)
+    if (!creatingRepository) linkedRepository(projectId, repositoryId)
     const workspaceId = randomUUID()
     db.prepare(
       `INSERT INTO delivery_project_workspace_operations
       (id, project_id, repository_id, workspace_id, digest, state) VALUES (?, ?, ?, ?, ?, 'preparing')`
-    ).run(command.id, projectId, command.repositoryId, workspaceId, digest)
+    ).run(command.id, projectId, repositoryId, workspaceId, digest)
+    const isTaken = (candidate: string) => db.open && repoPathTaken(db, candidate)
+    let newRepository: ProjectRow | undefined
     try {
-      const baseRef = await git(project.repoPath, [
+      if (creatingRepository) {
+        const initialized = await initEmptyRepo(dataRoot, command.name, isTaken)
+        newRepository = { ...initialized, id: repositoryId }
+      }
+      const repository = newRepository ?? getProjectOrThrow(db, repositoryId)
+      const baseRef = await git(repository.repoPath, [
         'rev-parse',
         '--verify',
         '--end-of-options',
-        `${command.baseRef}^{commit}`
+        `${requestedBase}^{commit}`
       ])
-      requireCoordinator(source.id)
       let authorized = false
       await createWorkspace({
         db,
         dataRoot,
         id: workspaceId,
-        projectId: command.repositoryId,
-        name: command.name,
+        projectId: repositoryId,
+        ...(newRepository === undefined ? {} : { newRepository }),
+        name,
         baseRef,
-        sourcePath: project.repoPath,
+        sourcePath: repository.repoPath,
         beforeInsert: () => {
-          if (!authorized) {
-            requireCoordinator(source.id)
-            authorized = true
-          }
-          linkedRepository(projectId, command.repositoryId)
+          if (!authorized) requireCoordinator(source.id)
+          if (!creatingRepository || authorized) linkedRepository(projectId, repositoryId)
+        },
+        afterInsert: (workspace) => {
+          linkDeliveryWorkspace(db, projectId, workspace.id)
+          db.prepare("UPDATE delivery_project_workspace_operations SET state = 'created' WHERE id = ?").run(
+            command.id
+          )
+          authorized = true
         }
       })
-      db.transaction(() => {
-        linkDeliveryWorkspace(db, projectId, workspaceId)
-        db.prepare("UPDATE delivery_project_workspace_operations SET state = 'created' WHERE id = ?").run(
-          command.id
-        )
-      })()
-      announceWorkspace(db, workspaceId)
     } catch (error) {
+      if (newRepository !== undefined) {
+        await deleteOwnedRepo(dataRoot, newRepository.repoPath, isTaken).catch((cleanupError: unknown) =>
+          console.warn('[loom] Could not remove an incomplete Project repository:', cleanupError)
+        )
+      }
       if (db.open)
         db.prepare(
           "UPDATE delivery_project_workspace_operations SET state = 'failed', error = ? WHERE id = ?"
         ).run(messageOf(error).slice(0, 4_000), command.id)
       throw error
     }
-    return { workspaceId, receipt: 'stored' }
+    announceWorkspace(db, workspaceId)
+    return workspaceReceipt(workspaceOperationById.get(command.id) as WorkspaceOperation, creatingRepository)
   }
 
   function activeTicket(sessionId: string): Ticket | undefined {
@@ -639,8 +666,9 @@ export function createProjectTools({ db, dataRoot, url, active, launch, notify }
         return c.json(await start(source, command.ticketId))
       case 'accept':
         return c.json(accept(source.project_id, command.ticketId, command.evidence))
+      case 'create-repository':
       case 'create-workspace':
-        return c.json(await createLinkedWorkspace(source, command))
+        return c.json(await provisionWorkspace(source, command))
     }
   })
 
