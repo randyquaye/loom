@@ -6,8 +6,13 @@ import type { BackendId, Effort } from '../../shared/models'
 import { Composer } from '../components/chat/Composer'
 import { MessageList } from '../components/chat/MessageList'
 import { ModelPicker } from '../components/chat/ModelPicker'
+import { FileTree } from '../components/explorer/FileTree'
+import { Splitter } from '../components/ui/Splitter'
 import { useToasts } from '../components/ui/Toast'
+import { ViewerHost } from '../components/viewer/ViewerHost'
 import { initialChoice, useDefaults, type LoadoutEntry } from '../state/defaults'
+import { useFiles } from '../state/files'
+import { RIGHT_DEFAULT, RIGHT_MIN, rightMax, usePanels } from '../state/panels'
 import { useSessions } from '../state/sessions'
 import { ProjectTranscript } from './ProjectTranscript'
 import './project-coordinator.css'
@@ -25,35 +30,97 @@ export function ProjectCoordinator({
   sidebarHidden?: boolean
   onToggleSidebar?: () => void
 }) {
+  const workspaceId = project.coordinatorWorkspaceId
+  const openPath = useFiles((state) =>
+    workspaceId === null ? null : (state.openPathByWorkspace[workspaceId] ?? null)
+  )
+  const closeViewer = useFiles((state) => state.closeViewer)
+  const rightHidden = usePanels((state) => state.rightHidden)
+  const setRightHidden = usePanels((state) => state.setRightHidden)
   return (
-    <main className="main glass">
-      <div className="topbar workspace-topbar">
-        {onToggleSidebar && (
-          <button
-            type="button"
-            className="icon-btn workspace-pane-toggle"
-            aria-pressed={sidebarHidden}
-            title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
-            aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
-            onClick={onToggleSidebar}
-          >
-            ◧
-          </button>
-        )}
-        <span className="grow">{project.name}</span>
-        <span className="settings-state">{project.retiredAt === null ? 'Coordinator' : 'Retired'}</span>
-      </div>
-      <CoordinatorConversation key={project.id} project={project} onStart={onStart} />
-    </main>
+    <>
+      <main className="main glass">
+        <div className="topbar workspace-topbar">
+          {onToggleSidebar && (
+            <button
+              type="button"
+              className="icon-btn workspace-pane-toggle"
+              aria-pressed={sidebarHidden}
+              title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
+              aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
+              onClick={onToggleSidebar}
+            >
+              ◧
+            </button>
+          )}
+          <span className="grow">{project.name}</span>
+          <span className="settings-state">{project.retiredAt === null ? 'Coordinator' : 'Retired'}</span>
+          {workspaceId !== null && openPath !== null && (
+            <button type="button" className="btn btn-ghost" onClick={() => closeViewer(workspaceId)}>
+              Close file viewer
+            </button>
+          )}
+          {workspaceId !== null && (
+            <button
+              type="button"
+              className="icon-btn workspace-pane-toggle"
+              aria-pressed={rightHidden}
+              title={rightHidden ? 'Show files' : 'Hide files'}
+              aria-label={rightHidden ? 'Show files' : 'Hide files'}
+              onClick={() => setRightHidden(!rightHidden)}
+            >
+              ◨
+            </button>
+          )}
+        </div>
+        <CoordinatorConversation key={project.id} project={project} onStart={onStart} openPath={openPath} />
+      </main>
+      {workspaceId !== null && <CoordinatorFiles workspaceId={workspaceId} />}
+    </>
+  )
+}
+
+function CoordinatorFiles({ workspaceId }: { workspaceId: string }) {
+  const rightW = usePanels((state) => state.rightW)
+  const maxRight = usePanels(rightMax)
+  const setRightW = usePanels((state) => state.setRightW)
+  const commitPanels = usePanels((state) => state.commit)
+  const loadTree = useFiles((state) => state.loadTree)
+  const push = useToasts((state) => state.push)
+
+  useEffect(() => {
+    void loadTree(workspaceId).catch((cause: unknown) => {
+      push(`Could not load Coordinator files: ${String(cause)}`, 'err')
+    })
+  }, [workspaceId, loadTree, push])
+
+  return (
+    <>
+      <Splitter
+        label="Resize side panel"
+        panel="after"
+        value={rightW}
+        min={RIGHT_MIN}
+        max={maxRight}
+        defaultValue={RIGHT_DEFAULT}
+        onChange={setRightW}
+        onCommit={commitPanels}
+      />
+      <section className="rightpane glass" aria-label="Coordinator files">
+        <FileTree workspaceId={workspaceId} filesOnly />
+      </section>
+    </>
   )
 }
 
 function CoordinatorConversation({
   project,
-  onStart
+  onStart,
+  openPath
 }: {
   project: DeliveryProject
   onStart: (backend: BackendId, model: string, effort: Effort) => Promise<SessionRow>
+  openPath: string | null
 }) {
   const [startedWorkspaceId, setStartedWorkspaceId] = useState<string | null>(null)
   const retired = project.retiredAt !== null
@@ -105,6 +172,8 @@ function CoordinatorConversation({
     await load(row.workspaceId)
     setStartedWorkspaceId(row.workspaceId)
   }
+
+  if (workspaceId !== null && openPath !== null) return <ViewerHost workspaceId={workspaceId} />
 
   let conversation: ReactNode
   if (history !== undefined) {
@@ -181,6 +250,7 @@ function CoordinatorChat({ session }: { session: SessionRow }) {
   const events = useSessions((state) => state.eventsBySession[session.id])
   const unreadSeq = useSessions((state) => state.unreadBySession[session.id]?.seq ?? 0)
   const markRead = useSessions((state) => state.markRead)
+  const openAt = useFiles((state) => state.openAt)
   const loaded = events !== undefined
 
   useEffect(() => {
@@ -202,7 +272,12 @@ function CoordinatorChat({ session }: { session: SessionRow }) {
   return (
     <div className="conversation-layout">
       <div className="parent-conversation">
-        <MessageList sessionId={session.id} workspaceId={session.workspaceId} events={events ?? NO_EVENTS} />
+        <MessageList
+          sessionId={session.id}
+          workspaceId={session.workspaceId}
+          events={events ?? NO_EVENTS}
+          onFileOpen={(path, line) => void openAt(session.workspaceId, path, line)}
+        />
         <Composer
           workspaceId={session.workspaceId}
           sessionId={session.id}

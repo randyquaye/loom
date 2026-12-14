@@ -203,28 +203,45 @@ export class ProjectLocationRejectedError extends Error {
 }
 
 /** Quick start: an empty repository under the app's repos dir, ready for workspaces. */
-export async function initEmptyRepo(dataRoot: string, name: string): Promise<ProjectRow> {
+export async function initEmptyRepo(
+  dataRoot: string,
+  name: string,
+  isTaken: RepoTaken = () => false
+): Promise<ProjectRow> {
   const reposDir = path.join(dataRoot, REPOS_DIR)
   await mkdir(reposDir, { recursive: true })
-  const slug = slugify(name) || 'quickstart'
+  const slug = slugify(name)
   const target = path.join(reposDir, slug)
-  if (await isDirectory(target)) throw new ProjectLocationRejectedError(`${target} already exists`)
-  await git(reposDir, ['init', '-b', 'main', '--', slug])
-  // An unborn HEAD cannot have worktrees cut from it, so the quick start seeds one
-  // commit immediately rather than leaving the first workspace to fail bootstrap.
-  await writeFile(path.join(target, 'README.md'), `# ${slug}\n\nCreated by Loom quick start.\n`, 'utf8')
-  await git(target, ['add', 'README.md'])
-  await git(target, [
-    '-c',
-    'user.name=Loom',
-    '-c',
-    'user.email=loom@localhost',
-    'commit',
-    '-q',
-    '-m',
-    'Loom quick start'
-  ])
-  await mkdir(path.join(dataRoot, WORKSPACES_DIR, slug), { recursive: true })
+  if (isTaken(target)) throw new ProjectLocationRejectedError(`${target} is already registered`)
+  try {
+    await mkdir(target)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+      throw new ProjectLocationRejectedError(`${target} already exists`)
+    throw error
+  }
+  try {
+    await git(target, ['init', '-b', 'main'])
+    // Seed the initial commit so the first workspace can use a real base.
+    await writeFile(path.join(target, 'README.md'), `# ${slug}\n\nCreated by Loom quick start.\n`, 'utf8')
+    await git(target, ['add', 'README.md'])
+    await git(target, [
+      '-c',
+      'user.name=Loom',
+      '-c',
+      'user.email=loom@localhost',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '-q',
+      '-m',
+      'Loom quick start'
+    ])
+    await mkdir(path.join(dataRoot, WORKSPACES_DIR, slug), { recursive: true })
+  } catch (error) {
+    await deleteOwnedRepo(dataRoot, target, isTaken)
+    throw error
+  }
   return {
     id: randomUUID(),
     name: slug,

@@ -118,6 +118,7 @@ function TreeNode({ node, depth, workspaceId, expandedPaths, toggle, loadDirecto
 }
 
 export interface FileTreeProps extends ChangesPanelProps {
+  filesOnly?: boolean
   forceChanges?: boolean
   onRefresh?: (() => void | Promise<void>) | undefined
 }
@@ -129,6 +130,7 @@ function Explorer({
   selectedPath,
   onSelect,
   error,
+  filesOnly = false,
   forceChanges = false,
   onRefresh
 }: FileTreeProps) {
@@ -148,7 +150,7 @@ function Explorer({
   const treeRef = useRef<HTMLDivElement>(null)
   const revealed = useRef<typeof reveal>(undefined)
   const [chosenTab, setTab] = useState<'files' | 'changes'>('files')
-  const tab = forceChanges ? 'changes' : chosenTab
+  const tab = filesOnly ? 'files' : forceChanges ? 'changes' : chosenTab
   const visibleChanges = entries ?? changes
   const [expandedPaths, setExpandedPaths] = useState<ReadonlySet<string>>(() => new Set())
   const [refreshingTree, setRefreshingTree] = useState(false)
@@ -255,19 +257,23 @@ function Explorer({
           >
             Files
           </button>
-          <button
-            type="button"
-            id={`${id}-changes-tab`}
-            role="tab"
-            aria-selected={tab === 'changes'}
-            aria-controls={`${id}-changes-panel`}
-            onClick={() => {
-              if (!forceChanges) setTab('changes')
-            }}
-          >
-            Changes
-            {visibleChanges !== undefined && <span className="explorer-count">{visibleChanges.length}</span>}
-          </button>
+          {!filesOnly && (
+            <button
+              type="button"
+              id={`${id}-changes-tab`}
+              role="tab"
+              aria-selected={tab === 'changes'}
+              aria-controls={`${id}-changes-panel`}
+              onClick={() => {
+                if (!forceChanges) setTab('changes')
+              }}
+            >
+              Changes
+              {visibleChanges !== undefined && (
+                <span className="explorer-count">{visibleChanges.length}</span>
+              )}
+            </button>
+          )}
         </div>
         <button
           type="button"
@@ -325,23 +331,25 @@ function Explorer({
           ) : null}
         </div>
       </div>
-      <div
-        className="explorer-content"
-        id={`${id}-changes-panel`}
-        role="tabpanel"
-        aria-labelledby={`${id}-changes-tab`}
-        aria-busy={refreshingChanges || loading}
-        hidden={tab !== 'changes'}
-      >
-        <ChangesPanel
-          workspaceId={workspaceId}
-          error={error ?? (entries === undefined ? changesError : null)}
-          entries={entries}
-          loading={loading}
-          selectedPath={selectedPath}
-          onSelect={onSelect}
-        />
-      </div>
+      {!filesOnly && (
+        <div
+          className="explorer-content"
+          id={`${id}-changes-panel`}
+          role="tabpanel"
+          aria-labelledby={`${id}-changes-tab`}
+          aria-busy={refreshingChanges || loading}
+          hidden={tab !== 'changes'}
+        >
+          <ChangesPanel
+            workspaceId={workspaceId}
+            error={error ?? (entries === undefined ? changesError : null)}
+            entries={entries}
+            loading={loading}
+            selectedPath={selectedPath}
+            onSelect={onSelect}
+          />
+        </div>
+      )}
       {menu !== null && (
         <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
           <button

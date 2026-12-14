@@ -49,6 +49,10 @@ const commandHelp = {
       'Assign a ticket to a new worker session in the linked workspace.'
     ],
     accept: ['--ticket ID --evidence TEXT', 'Accept a completed ticket and record its evidence.'],
+    'create-repository': [
+      '--name NAME --workspace NAME [--id UUID]',
+      'Create a local repository and its first linked workspace.'
+    ],
     'create-workspace': [
       '--repository ID --name NAME --base REF [--id UUID]',
       'Create and link a workspace in an eligible Project repository.'
@@ -129,6 +133,7 @@ const examples = {
   secret: ['loom secret request API_TOKEN "Read the account profile"'],
   project: [
     'loom project list',
+    'loom project create-repository --name demo-api --workspace implementation',
     'loom project dispatch --workspace ID --task-file .context/ticket.md --criteria "Targeted checks pass"',
     'loom project accept --ticket ID --evidence "Worker reported the passing check output"'
   ],
@@ -313,6 +318,7 @@ const projectFlags = {
     '--effort': 'effort'
   },
   accept: { '--ticket': 'ticketId', '--evidence': 'evidence' },
+  'create-repository': { '--name': 'name', '--workspace': 'workspaceName', '--id': 'id' },
   'create-workspace': {
     '--repository': 'repositoryId',
     '--name': 'name',
@@ -407,6 +413,7 @@ async function project(command, options) {
     (['dispatch', 'plan'].includes(command) && (!body.workspaceId || !body.text?.trim() || !body.criteria)) ||
     (command === 'start' && !body.ticketId) ||
     (command === 'accept' && (!body.ticketId || !body.evidence)) ||
+    (command === 'create-repository' && (!body.name || !body.workspaceName)) ||
     (command === 'create-workspace' && (!body.repositoryId || !body.name || !body.baseRef))
   )
     throw new Error(helpFor('project', command))
@@ -414,7 +421,8 @@ async function project(command, options) {
     throw new Error('Backend must be codex or claude')
   if (body.id && !/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(body.id))
     throw new Error('The operation ID must be a UUID')
-  if (['dispatch', 'plan', 'create-workspace'].includes(command)) body.id ??= randomUUID()
+  if (['dispatch', 'plan', 'create-repository', 'create-workspace'].includes(command))
+    body.id ??= randomUUID()
   const payload = JSON.stringify(body)
   const retry = body.id ? `--id ${body.id} and unchanged arguments` : 'the same arguments'
   if (mailbox) {

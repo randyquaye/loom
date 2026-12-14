@@ -130,14 +130,17 @@ export const useProjects = create<ProjectsState>((set, get) => ({
 // so the sidebar reflects initializing/setting_up/ready/error — and model renames —
 // without polling.
 window.loom.onWorkspaceState((push) => {
+  const state = useProjects.getState()
   if (
     push.projectId &&
-    !useProjects.getState().workspacesByProject[push.projectId]?.some((row) => row.id === push.workspaceId)
+    !state.workspacesByProject[push.projectId]?.some((row) => row.id === push.workspaceId)
   ) {
-    void useProjects
-      .getState()
-      .loadWorkspaces(push.projectId)
-      .catch(() => {})
+    if (state.projects.some(({ id }) => id === push.projectId)) {
+      void state.loadWorkspaces(push.projectId).catch(() => {})
+    } else {
+      // A Coordinator can create the repository and its first workspace outside the renderer.
+      void state.load()
+    }
   }
-  useProjects.getState().applyWorkspaceState(push.workspaceId, push.state, push.name)
+  state.applyWorkspaceState(push.workspaceId, push.state, push.name)
 })
