@@ -33,7 +33,7 @@ async function setOption(rpc: Rpc, sessionId: string, config: Rec, id: string, v
   return result
 }
 
-/** Starts an ACP session in the workspace and applies the model before the first prompt. */
+/** Opens an ACP session in the workspace and configures it before the first prompt. */
 export async function openAntigravitySession(
   opts: SessionOpts,
   runtime: WorkspaceRuntime,
@@ -98,10 +98,18 @@ export async function openAntigravitySession(
     if (!openedId || (sessionId !== undefined && openedId !== sessionId)) {
       throw new Error('Antigravity returned an unexpected session ID')
     }
-    const model = await setOption(rpc, openedId, opened, 'model', opts.model)
-    if (configOption(model, 'thought_level') !== undefined || opts.effort !== 'medium') {
+    let config = await setOption(rpc, openedId, opened, 'model', opts.model)
+    if (configOption(config, 'thought_level') !== undefined || opts.effort !== 'medium') {
       const effort = opts.effort === 'minimal' ? 'none' : opts.effort
-      await setOption(rpc, openedId, model, 'thought_level', effort)
+      config = await setOption(rpc, openedId, config, 'thought_level', effort)
+    }
+    const mode = configOption(config, 'mode')
+    if (
+      sessionId === undefined &&
+      mode?.['currentValue'] === 'default' &&
+      optionValues(mode).some((option) => option['value'] === 'auto')
+    ) {
+      await setOption(rpc, openedId, config, 'mode', 'auto')
     }
     setup.throwIfAborted()
     return { rpc, sessionId: openedId, close }
