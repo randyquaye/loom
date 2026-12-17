@@ -14,7 +14,8 @@ import { runtimeFor } from '../runtime'
 import { writeAttachment } from '../context/materialize'
 import {
   childSubagentInstructions,
-  PARENT_SUBAGENT_INSTRUCTIONS as PARENT_INSTRUCTIONS
+  PARENT_SUBAGENT_INSTRUCTIONS as PARENT_INSTRUCTIONS,
+  updateParentSubagentInstructions
 } from '../instructions/subagents'
 import { slugify } from '../git/slug'
 import { getWorkspaceOrThrow, workspaceModes } from '../db/repos/workspaces'
@@ -58,7 +59,7 @@ const inputSchema = z.strictObject({
   id: z.uuid().optional(),
   to: z.string().min(1).max(128).optional(),
   timeoutMs: z.number().int().min(0).max(25_000).optional(),
-  backend: z.enum(['claude', 'codex']).optional(),
+  backend: z.enum(['claude', 'codex', 'antigravity']).optional(),
   model: z.string().min(1).max(200).optional(),
   effort: z.enum(EFFORTS).optional(),
   title: z.string().trim().min(1).max(200).optional(),
@@ -544,14 +545,17 @@ export function createSessionSubagents(options: Options) {
     })
   }
   async function spawn(parent: Endpoint, input: Input, request: Request): Promise<unknown> {
-    if (!input.backend || !input.workspace || !input.text)
+    const backendId = input.backend
+    if (!backendId || !input.workspace || !input.text)
       throw new HTTPException(400, { message: 'Spawn requires backend, workspace, and task text' })
-    const backend = getBackend(input.backend)
     const source = getWorkspaceOrThrow(db, parent.workspace_id)
+    if (backendId === 'antigravity' && source.runtime !== 'machine')
+      throw new HTTPException(400, { message: 'Antigravity subagents require a local workspace' })
+    const backend = getBackend(backendId)
     if (!backend || (source.runtime === 'machine' && (await backend.authStatus()).state !== 'ready'))
       throw new HTTPException(400, { message: 'Selected provider is not available' })
     if (source.runtime === 'container')
-      await runtimeFor(source, options.dataRoot).exec(input.backend, ['--version'], {
+      await runtimeFor(source, options.dataRoot).exec(backendId, ['--version'], {
         cwd: source.worktreePath,
         timeoutMs: 10_000,
         maxBuffer: 16_384
@@ -590,7 +594,7 @@ export function createSessionSubagents(options: Options) {
         throw new Error('Isolated subagent workspace setup failed; inspect its setup log')
     }
     assertCurrent()
-    const inherited = (parent.instruction_snapshot ?? '')
+    const inherited = updateParentSubagentInstructions(parent.instruction_snapshot ?? '')
       .replace(PARENT_INSTRUCTIONS, '')
       .replace(WORKTREE_TOOL_INSTRUCTIONS, '')
       .replace(MESSAGE_TOOL_INSTRUCTIONS, '')
@@ -600,7 +604,7 @@ export function createSessionSubagents(options: Options) {
         db,
         {
           workspaceId: workspace.id,
-          backend: input.backend!,
+          backend: backendId,
           model: model.id,
           effort,
           title: input.title ?? 'Subagent'
