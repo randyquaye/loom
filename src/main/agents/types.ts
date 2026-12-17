@@ -1,5 +1,6 @@
 import type { AgentEvent, QuestionAnswer, ToolName } from '../../shared/events'
 import type { AuthStatus, BackendId, ModelDescriptor, PromptImage, SessionOpts } from '../../shared/models'
+import type { SlashCommand } from '../../shared/slash-commands'
 import type { WorkspaceRuntime } from '../runtime/types'
 
 /** A tool call normalized once, identically for events and for execution. */
@@ -13,7 +14,8 @@ export interface NormalizedTool {
 
 /** A live session: push user turns in, consume normalized events out. */
 export interface RunningSession {
-  send(text: string, images?: PromptImage[]): Promise<void>
+  send(text: string, images?: PromptImage[], commandText?: string): Promise<void>
+  listCommands?(signal: AbortSignal): Promise<SlashCommand[]>
   /** Adds guidance to the active turn; resolves when the backend accepts it. */
   steer?(text: string, images?: PromptImage[], messageId?: string): Promise<void>
   /** Answers a pending blocking question without starting another turn. */

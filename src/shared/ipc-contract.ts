@@ -3,6 +3,7 @@ import { questionAnswer, type AgentEvent, type QuestionAnswer } from './events'
 import { MAX_ATTACHMENTS, MAX_INSTANCE_INSTRUCTION_CHARS, MAX_PROJECT_INSTRUCTION_CHARS } from './limits'
 import { BACKEND_IDS, CLAUDE_MODES, CODEX_MODES, EFFORTS } from './models'
 import type { AgentModes, AuthStatus, BackendId, Effort, ModelDescriptor, ProviderSecretId } from './models'
+import type { SlashCommand } from './slash-commands'
 import type { Notification } from './notifications'
 import { presentationContext, type PresentationContext } from './presentation'
 import type { DesktopUpdateStatus } from './desktop-updates'
@@ -554,6 +555,7 @@ export interface IpcContract {
   'sessions:unread': { in: void; out: Record<string, SessionUnread> }
   'sessions:markRead': { in: { sessionId: string; seq: number }; out: void }
   'sessions:create': { in: SessionCreateInput; out: SessionRow }
+  'sessions:commands': { in: Omit<SessionCreateInput, 'title'>; out: SlashCommand[] }
   'sessions:send': { in: SessionPromptInput; out: void }
   'sessions:steer': { in: SessionPromptInput; out: void }
   'sessions:steerQueued': { in: { sessionId: string; messageId: string }; out: QueuedMessage[] }
@@ -858,6 +860,7 @@ export const ipcSchemas = {
     title: z.string().min(1).max(128)
   }),
   'sessions:send': promptInput,
+  'sessions:commands': z.object({ workspaceId: id, backend, model: z.string().min(1).max(128), effort }),
   'sessions:steer': promptInput,
   'sessions:steerQueued': z.object({ sessionId: id, messageId: id }),
   'sessions:answerQuestion': z.object({ sessionId: id, answer: questionAnswer }),
@@ -1194,6 +1197,7 @@ export interface LoomApi {
     markRead(sessionId: string, seq: number): Promise<void>
     list(workspaceId: string, parentSessionId?: string): Promise<SessionRow[]>
     create(input: SessionCreateInput): Promise<SessionRow>
+    commands(input: Omit<SessionCreateInput, 'title'>): Promise<SlashCommand[]>
     send(
       sessionId: string,
       text: string,

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { PromptImage, SessionOpts } from '../../../shared/models'
 import { questionAnswer, questionRequest, type QuestionRequest } from '../../../shared/events'
 import { usageFields, type UsageCounts, type UsageEvent } from '../../../shared/usage'
+import { slashCommandName } from '../../../shared/slash-commands'
 import {
   questionAnswerText,
   validateQuestionAnswers,
@@ -12,7 +13,8 @@ import type { RunningSession } from '../types'
 import { SteeringUnavailableError } from '../steering'
 import { createEventQueue } from '../queue'
 import { assertSessionOpts } from './args'
-import { openCodexThread } from './codex-app-server'
+import { discoverCodexCommands, openCodexThread } from './codex-app-server'
+import { listCodexSkills } from './codex-commands'
 import { codexApprovalQuestion } from './codex-approvals'
 import { parseCodexNotification } from './codex-notifications'
 import { errorEvent, isRec, num, str, sub } from './record'
@@ -87,13 +89,16 @@ interface Turn {
   startup: AbortController | undefined
   done: Promise<void>
   finish(): void
+  announce?(): void
+  lookingUpSkill?: boolean
   usageBase?: Partial<UsageCounts>
 }
 
-function codexInput(text: string, images: PromptImage[]) {
+function codexInput(text: string, images: PromptImage[], skill?: { name: string; path: string }) {
   return [
     { type: 'text', text },
-    ...images.map((image) => ({ type: 'image', url: `data:${image.mimeType};base64,${image.data}` }))
+    ...images.map((image) => ({ type: 'image', url: `data:${image.mimeType};base64,${image.data}` })),
+    ...(skill ? [{ type: 'skill', name: skill.name, path: skill.path }] : [])
   ]
 }
 
@@ -289,7 +294,10 @@ export function startCodexSession(
             if (usage !== undefined) queue.push(usage)
             continue
           }
-          if (event.type === 'turn.started' && active !== undefined) active.id = event.turnId
+          if (event.type === 'turn.started' && active !== undefined) {
+            active.id = event.turnId
+            active.announce?.()
+          }
           if (event.type === 'turn.done') {
             if (active === undefined || active.id !== event.turnId) continue
             const current = active
@@ -322,6 +330,7 @@ export function startCodexSession(
   return {
     events: queue.iterable,
     providerSessionId: () => threadId || undefined,
+    listCommands: (signal) => discoverCodexCommands(opts, signal, runtime),
     steer: (text, images = [], messageId) => steer(text, images, text, messageId),
     async answerQuestion(input) {
       const { requestId, answers } = questionAnswer.parse(input)
@@ -350,7 +359,7 @@ export function startCodexSession(
         pending.sending = false
       }
     },
-    async send(text, images = []) {
+    async send(text, images = [], commandText) {
       if (closed) throw new Error('Codex session is closed')
       if (active !== undefined) throw new Error('A Codex turn is already running')
       clearQuestions()
@@ -365,13 +374,42 @@ export function startCodexSession(
         finish,
         startup: connection === undefined ? new AbortController() : undefined
       }
+      const command = slashCommandName(commandText ?? '')
+      const compactionStarted =
+        command === 'compact'
+          ? new Promise<void>((announce) => {
+              current.announce = announce
+            })
+          : undefined
       active = current
       current.startSettled = (async () => {
+        if (compactionStarted !== undefined && commandText?.trimEnd() !== '/compact')
+          throw new Error('/compact takes no arguments')
         const ready = connection ?? (await connect(current.startup?.signal))
         if (closed || active !== current) return
+        if (compactionStarted !== undefined) {
+          await ready.rpc.request('thread/compact/start', { threadId })
+          // Compaction acknowledges before the app-server announces its turn ID.
+          await Promise.race([compactionStarted, current.done])
+          return
+        }
+        let skill
+        if (command !== undefined && commandText !== undefined) {
+          current.lookingUpSkill = true
+          const skills = await listCodexSkills(ready.rpc.request, opts.worktreePath)
+          current.lookingUpSkill = false
+          if (closed || active !== current) return
+          skill = skills.get(command) ?? undefined
+          if (skill !== undefined) {
+            const invocation = `$${commandText.slice(1)}`
+            text = text.endsWith(commandText)
+              ? text.slice(0, -commandText.length) + invocation
+              : `${invocation}\n\n${text}`
+          }
+        }
         const result = await ready.rpc.request('turn/start', {
           threadId,
-          input: codexInput(text, images)
+          input: codexInput(text, images, skill)
         })
         const turn = isRec(result) ? sub(result, 'turn') : undefined
         const id = turn === undefined ? undefined : str(turn, 'id')
@@ -387,6 +425,10 @@ export function startCodexSession(
     async cancel() {
       const current = active
       if (current === undefined) return
+      if (current.lookingUpSkill) {
+        finishActiveTurn('cancelled', undefined)
+        return
+      }
       const rpc = connection?.rpc
       if (rpc === undefined) {
         current.startup?.abort()

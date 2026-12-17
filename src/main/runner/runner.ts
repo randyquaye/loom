@@ -163,6 +163,7 @@ const NEW_WORK_CALLS = new Set([
   'workspaces:runAction',
   'terminal:create',
   'sessions:create',
+  'sessions:commands',
   'sessions:fork',
   'sessions:send',
   'sessions:sendNow',

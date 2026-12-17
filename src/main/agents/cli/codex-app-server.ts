@@ -1,6 +1,7 @@
 import { version } from '../../../../package.json'
 import type { CodexMode, SessionOpts } from '../../../shared/models'
 import { assertSessionOpts } from './args'
+import { codexCommandCatalog, listCodexSkills, type CodexRequest } from './codex-commands'
 import { isRec, str, sub } from './record'
 import { createRpcTransport, type RpcCall } from './rpc'
 import { machineRuntime, type WorkspaceRuntime } from '../../runtime'
@@ -16,12 +17,12 @@ const CODEX_SECURITY: Record<CodexMode, { sandbox: string; approvalPolicy: strin
 const CODEX_QUESTION_INSTRUCTION =
   'When you need to ask the user anything, including blocking questions, call the `request_user_input` tool when it is available instead of writing the question in a message.'
 
-/** Opens a persistent connection without starting a turn; the owner must close it. */
-export async function openCodexThread(
+async function openCodexAppServer<T>(
   opts: SessionOpts,
   onCall: (call: RpcCall, rpc: ReturnType<typeof createRpcTransport>) => void,
-  signal?: AbortSignal,
-  runtime: WorkspaceRuntime = machineRuntime
+  signal: AbortSignal | undefined,
+  runtime: WorkspaceRuntime,
+  initialize: (request: CodexRequest) => Promise<T>
 ) {
   assertSessionOpts('codex', opts)
   signal?.throwIfAborted()
@@ -70,26 +71,11 @@ export async function openCodexThread(
   try {
     await rpc.request('initialize', { clientInfo: { name: 'loom', title: 'Loom', version } })
     await rpc.notify('initialized')
-    // Without a stamped mode, security settings continue to come from the user's Codex config.
-    const params = {
-      cwd: opts.worktreePath,
-      model: opts.model,
-      developerInstructions: [opts.systemPromptAppend, CODEX_QUESTION_INSTRUCTION]
-        .filter(Boolean)
-        .join('\n\n'),
-      config: { model_reasoning_effort: opts.effort },
-      ...(opts.modes === undefined ? {} : CODEX_SECURITY[opts.modes.codex])
-    }
-    const result =
-      opts.resumeId === undefined
-        ? await rpc.request('thread/start', params)
-        : await rpc.request('thread/resume', { ...params, threadId: opts.resumeId, excludeTurns: true })
-    const thread = isRec(result) ? sub(result, 'thread') : undefined
-    const threadId = thread === undefined ? undefined : str(thread, 'id')
-    if (threadId === undefined || threadId === '') throw new Error('Codex returned no thread ID')
+    const initialized = await initialize(request)
+    signal?.throwIfAborted()
     return {
       rpc: { closed, request, notify: rpc.notify, respond: rpc.respond, reject: rpc.reject },
-      threadId,
+      initialized,
       close
     }
   } catch (error) {
@@ -99,4 +85,56 @@ export async function openCodexThread(
   } finally {
     signal?.removeEventListener('abort', abort)
   }
+}
+
+export async function discoverCodexCommands(
+  opts: SessionOpts,
+  signal: AbortSignal,
+  runtime: WorkspaceRuntime = machineRuntime
+) {
+  const { initialized, close } = await openCodexAppServer(
+    opts,
+    () => {},
+    signal,
+    runtime,
+    (request) => listCodexSkills(request, opts.worktreePath)
+  )
+  await close()
+  return codexCommandCatalog(initialized)
+}
+
+/** Opens a persistent connection without starting a turn; the owner must close it. */
+export async function openCodexThread(
+  opts: SessionOpts,
+  onCall: (call: RpcCall, rpc: ReturnType<typeof createRpcTransport>) => void,
+  signal?: AbortSignal,
+  runtime: WorkspaceRuntime = machineRuntime
+) {
+  const { initialized: threadId, ...connection } = await openCodexAppServer(
+    opts,
+    onCall,
+    signal,
+    runtime,
+    async (request) => {
+      // Without a stamped mode, security settings continue to come from the user's Codex config.
+      const params = {
+        cwd: opts.worktreePath,
+        model: opts.model,
+        developerInstructions: [opts.systemPromptAppend, CODEX_QUESTION_INSTRUCTION]
+          .filter(Boolean)
+          .join('\n\n'),
+        config: { model_reasoning_effort: opts.effort },
+        ...(opts.modes === undefined ? {} : CODEX_SECURITY[opts.modes.codex])
+      }
+      const result =
+        opts.resumeId === undefined
+          ? await request('thread/start', params)
+          : await request('thread/resume', { ...params, threadId: opts.resumeId, excludeTurns: true })
+      const thread = isRec(result) ? sub(result, 'thread') : undefined
+      const threadId = thread === undefined ? undefined : str(thread, 'id')
+      if (threadId === undefined || threadId === '') throw new Error('Codex returned no thread ID')
+      return threadId
+    }
+  )
+  return { ...connection, threadId }
 }

@@ -172,6 +172,7 @@ const api: LoomApi = {
     list: (workspaceId, parentSessionId) =>
       invoke('sessions:list', { workspaceId, ...(parentSessionId ? { parentSessionId } : {}) }),
     create: (input) => invoke('sessions:create', input),
+    commands: (input) => invoke('sessions:commands', input),
     send: (sessionId, text, attachments, presentation) =>
       invoke('sessions:send', {
         sessionId,

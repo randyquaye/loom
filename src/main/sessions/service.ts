@@ -27,6 +27,7 @@ import {
 } from '../../shared/ipc-contract'
 import { MAX_SESSIONS_PER_WORKSPACE, MAX_SESSION_INSTRUCTION_CHARS } from '../../shared/limits'
 import type { BackendId, Effort, PromptImage } from '../../shared/models'
+import { lifecycleCommandNotice, slashCommandName } from '../../shared/slash-commands'
 import { cleanTitle, excerptTitle } from './title'
 import { beginDelivery, finishDelivery, rejectDelivery, restorePendingDeliveries } from './deliveries'
 import { envNames } from '../env/vars'
@@ -219,6 +220,11 @@ export interface PreparedTurn {
   peer?: SessionMessageOrigin
   delegation?: DelegationOrigin
   deliveryError?: string
+}
+
+function typedSlashText(input: PreparedTurn): string | undefined {
+  const typed = input.presentation?.inputOrigin === 'typed' && input.promptText === undefined
+  return typed && slashCommandName(input.text) ? input.text : undefined
 }
 
 export class SessionLimitError extends Error {}
@@ -872,6 +878,8 @@ function prepareInput(
   attachments: readonly string[],
   deniedRoots: readonly string[]
 ): PreparedTurn | Promise<PreparedTurn> {
+  const notice = lifecycleCommandNotice(text)
+  if (notice) throw new Error(notice)
   const previous = preparing.get(sessionId)
   if (attachments.length === 0 && previous === undefined) return { text, images: [] }
   const controller = previous?.controller ?? new AbortController()
@@ -1023,6 +1031,8 @@ async function promoteQueued(
   const session = live.get(sessionId)
   if (!busyTurns.has(sessionId) || session?.steer === undefined)
     throw new SteeringUnavailableError('The agent is idle or starting; the message remains queued')
+  if (session.listCommands && typedSlashText(input))
+    throw new SteeringUnavailableError('Slash commands run between turns')
   assertDelegationDelivery(sessionId, input)
   if (notification && !sessionSubagents?.canContinue(sessionId))
     throw new Error('Continue the parent conversation before delivering more replies')
@@ -1441,7 +1451,9 @@ async function sendPreparedTurn(
       projectCoordinator && isFirstPrompt ? await projectContextForPrompt(gate.worktreePath) : ''
     if (!current()) return
     const prompt = `${projectContext}${presentationPrompt(db, sessionId, input)}`
-    if (input.images.length === 0) await session.send(prompt)
+    const commandText = session.listCommands && typedSlashText(input)
+    if (commandText !== undefined) await session.send(prompt, [], commandText)
+    else if (input.images.length === 0) await session.send(prompt)
     else await session.send(prompt, input.images)
     if (!databaseIsLive(db)) return
     const providerId = session.providerSessionId?.()
