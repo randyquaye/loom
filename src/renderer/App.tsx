@@ -10,10 +10,13 @@ import { WorkspaceTerminals, type WorkspaceTerminalTargets } from './components/
 import { Home } from './routes/Home'
 import { Conversations } from './routes/Conversations'
 import { Notifications } from './routes/Notifications'
+import { ProjectCoordinator } from './routes/ProjectCoordinator'
+import { ProjectTickets } from './routes/ProjectTickets'
 import { Settings } from './routes/Settings'
 import { Workspace } from './routes/Workspace'
 import { watchBotAccess } from './routes/settings/BotsPage'
 import { SIDEBAR_DEFAULT, SIDEBAR_MIN, sidebarMax, rightMax, usePanels } from './state/panels'
+import { useDeliveryProjects } from './state/delivery-projects'
 import { usePreferences } from './state/preferences'
 import { useUi } from './state/ui'
 import { useSubagentView } from './state/subagent-view'
@@ -22,7 +25,13 @@ import { useFiles } from './state/files'
 export function App() {
   useEffect(watchBotAccess, [])
   const route = useUi((s) => s.route)
+  const deliveryProject = useDeliveryProjects((state) =>
+    route.name === 'project-coordinator'
+      ? state.projects.find((project) => project.id === route.projectId)
+      : undefined
+  )
   const workspaceId = route.name === 'workspace' ? route.workspaceId : null
+  const hasCoordinatorFiles = (deliveryProject?.coordinatorWorkspaceId ?? null) !== null
   const [pinnedWorkspaceId, setPinnedWorkspaceId] = useState<string | null>(null)
   if (pinnedWorkspaceId !== null && pinnedWorkspaceId !== workspaceId) setPinnedWorkspaceId(null)
   const [terminalTargets, setTerminalTargets] = useState<WorkspaceTerminalTargets | null>(null)
@@ -56,7 +65,8 @@ export function App() {
   useEffect(() => {
     if (!child) usePanels.getState().setInspectorRightFor(null)
   }, [child])
-  const withRight = isWorkspace && (viewingPr || (!rightHidden && !autoHideRight))
+  const withRight =
+    (isWorkspace && (viewingPr || (!rightHidden && !autoHideRight))) || (hasCoordinatorFiles && !rightHidden)
 
   // Re-clamp the docked panels when space opens up or closes in the workspace.
   useEffect(() => {
@@ -84,15 +94,16 @@ export function App() {
 
   // Track count stays constant within a route family: hidden sides become 0px tracks
   // rather than vanishing, which is what lets the grid transition interpolate.
-  const columns = isWorkspace
-    ? [
-        `${withLeft ? sidebarW : 0}px`,
-        withLeft ? '8px' : '0px',
-        'minmax(0, 1fr)',
-        withRight ? '8px' : '0px',
-        `${withRight ? rightW : 0}px`
-      ].join(' ')
-    : `${sidebarW}px 8px minmax(0, 1fr)`
+  const columns =
+    isWorkspace || hasCoordinatorFiles
+      ? [
+          `${withLeft ? sidebarW : 0}px`,
+          withLeft ? '8px' : '0px',
+          'minmax(0, 1fr)',
+          withRight ? '8px' : '0px',
+          `${withRight ? rightW : 0}px`
+        ].join(' ')
+      : `${sidebarW}px 8px minmax(0, 1fr)`
 
   return (
     <>
@@ -121,8 +132,19 @@ export function App() {
         />
         {route.name === 'home' && <Home />}
         {route.name === 'conversations' && <Conversations />}
+        {route.name === 'tickets' && <ProjectTickets />}
         {route.name === 'notifications' && <Notifications />}
         {route.name === 'settings' && <Settings />}
+        {deliveryProject !== undefined && (
+          <ProjectCoordinator
+            project={deliveryProject}
+            sidebarHidden={!withLeft}
+            onToggleSidebar={toggleSidebar}
+            onStart={(backend, model, effort) =>
+              window.loom.deliveryProjects.start({ projectId: deliveryProject.id, backend, model, effort })
+            }
+          />
+        )}
         {route.name === 'workspace' && (
           <Workspace
             workspaceId={route.workspaceId}

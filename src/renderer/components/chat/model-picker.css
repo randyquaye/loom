@@ -65,6 +65,10 @@
   background: var(--provider-gemini);
 }
 
+.provider-antigravity {
+  background: var(--provider-antigravity);
+}
+
 .provider-qwen {
   background: var(--provider-qwen);
 }

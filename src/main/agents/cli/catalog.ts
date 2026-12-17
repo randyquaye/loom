@@ -15,6 +15,7 @@ const CLAUDE_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 export const CODEX_MODELS: ModelDescriptor[] = [
   { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', efforts: CODEX_EFFORTS },
   { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', efforts: CODEX_EFFORTS },
+  { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', efforts: CODEX_EFFORTS },
   { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', efforts: CODEX_EFFORTS },
   { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', efforts: CODEX_EFFORTS },
   { id: 'gpt-6-sol', label: 'GPT-6 Sol', efforts: CODEX_EFFORTS },

@@ -1,11 +1,12 @@
-export type BackendId = 'codex' | 'claude' | 'gemini' | 'qwen'
-export const BACKEND_IDS: BackendId[] = ['codex', 'claude', 'gemini', 'qwen']
+export const BACKEND_IDS = ['codex', 'claude', 'gemini', 'qwen', 'antigravity'] as const
+export type BackendId = (typeof BACKEND_IDS)[number]
 
 /** Integrations whose credential Loom stores itself, unlike the CLI-owned logins. */
 export type IntegrationId = 'linear' | 'elevenlabs'
 
 /** Everything the encrypted secret store may hold: provider API keys plus integration keys. */
-export type SecretId = BackendId | IntegrationId
+export type ProviderSecretId = Exclude<BackendId, 'antigravity'>
+export type SecretId = ProviderSecretId | IntegrationId
 
 /** Single source for both the union and the IPC zod enum, so they cannot drift apart. */
 export const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const
@@ -28,6 +29,7 @@ export const EFFORT_LABELS: Record<Effort, string> = {
 export function contextWindowFor(model: string): number {
   if (/gemini/.test(model)) return 1_000_000
   if (/qwen/.test(model)) return 128_000
+  if (model === 'gpt-6.3-astra') return 272_000
   if (/gpt-6/.test(model)) return 400_000
   if (/gpt-/.test(model)) return 256_000
   return 200_000

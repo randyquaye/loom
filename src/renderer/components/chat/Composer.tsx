@@ -40,15 +40,34 @@ import './flow.css'
 export function Composer({
   workspaceId,
   sessionId,
-  disabled
+  disabled,
+  allowAntigravity = true,
+  allowModelFork = true
 }: {
   workspaceId: string
   sessionId: string | null
   disabled: boolean
+  allowAntigravity?: boolean
+  allowModelFork?: boolean
 }) {
   if (sessionId === null)
-    return <StartComposer key={`new:${workspaceId}`} workspaceId={workspaceId} disabled={disabled} />
-  return <SessionComposer key={sessionId} sessionId={sessionId} disabled={disabled} />
+    return (
+      <StartComposer
+        key={`new:${workspaceId}`}
+        workspaceId={workspaceId}
+        disabled={disabled}
+        allowAntigravity={allowAntigravity}
+      />
+    )
+  return (
+    <SessionComposer
+      key={sessionId}
+      sessionId={sessionId}
+      disabled={disabled}
+      allowAntigravity={allowAntigravity}
+      allowModelFork={allowModelFork}
+    />
+  )
 }
 
 interface Choice {
@@ -160,7 +179,15 @@ function useComposeText(key: string) {
  * default is derived, not copied into state, so it tracks Settings edits and
  * late-loading catalogs without a sync effect.
  */
-function StartComposer({ workspaceId, disabled }: { workspaceId: string; disabled: boolean }) {
+function StartComposer({
+  workspaceId,
+  disabled,
+  allowAntigravity
+}: {
+  workspaceId: string
+  disabled: boolean
+  allowAntigravity: boolean
+}) {
   const create = useSessions((s) => s.create)
   const push = useToasts((s) => s.push)
   const loadout = useDefaults((s) => s.loadout)
@@ -174,7 +201,13 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
   const attachments = useUi((state) => state.attachmentsBySession[draftKey]) ?? []
   const drop = useAttachmentDrop(draftKey, disabled || busy)
 
-  const choice: Choice = picked ?? initialChoice(loadout, modelsByBackend)
+  const choice: Choice = allowAntigravity
+    ? (picked ?? initialChoice(loadout, modelsByBackend))
+    : ((picked?.backend !== 'antigravity' ? picked : null) ??
+      initialChoice(
+        loadout.filter((entry) => entry.backend !== 'antigravity'),
+        { ...modelsByBackend, antigravity: [] }
+      ))
   const { backend, model, effort } = choice
 
   async function submit(flow?: Flow | 'voice') {
@@ -199,7 +232,7 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
           .flat()
           .find((row) => row.id === workspaceId)
         const project = projects.find((row) => row.id === workspace?.projectId)
-        if (project === undefined) throw new Error('Project not available for this workspace.')
+        if (project === undefined) throw new Error('This workspace has no available repository.')
         const template =
           flow === 'review'
             ? (project.customPromptCodeReview ?? REVIEW_DIFF_PROMPT)
@@ -331,6 +364,7 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
           <div className="composer-footer">
             <ModelPicker
               backend={backend}
+              allowAntigravity={allowAntigravity}
               model={model}
               effort={effort}
               onPick={(b, m, e) => {
@@ -383,7 +417,17 @@ function StopSpeakingButton() {
   )
 }
 
-function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled: boolean }) {
+function SessionComposer({
+  sessionId,
+  disabled,
+  allowAntigravity,
+  allowModelFork
+}: {
+  sessionId: string
+  disabled: boolean
+  allowAntigravity: boolean
+  allowModelFork: boolean
+}) {
   const drop = useAttachmentDrop(sessionId, disabled)
   const attached = useUi((state) => state.attachmentsBySession[sessionId]) ?? []
   const cancel = useSessions((s) => s.cancel)
@@ -728,13 +772,17 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
         <div className="composer-footer">
           {session !== null && (
             <>
-              {botWorkspace ? (
-                <span className="settings-state" title="Pinned to this bot conversation">
+              {botWorkspace || !allowModelFork ? (
+                <span
+                  className="settings-state"
+                  title={botWorkspace ? 'Pinned to this bot conversation' : 'Model for this session'}
+                >
                   {session.backend} · {session.model} · {session.effort}
                 </span>
               ) : (
                 <ModelPicker
                   mode="fork"
+                  allowAntigravity={allowAntigravity}
                   backend={session.backend}
                   model={session.model}
                   effort={asEffort(session.effort)}

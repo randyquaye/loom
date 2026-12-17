@@ -31,7 +31,7 @@ export function NewWorkspaceForm({
 }: {
   /** null opens with no project chosen; Create waits until one is picked. */
   projectId: string | null
-  /** Start with the project menu open (the "New project" entry points). */
+  /** Open the repository menu immediately from an "Add repository" action. */
   projectMenu?: boolean
   initialLocation?: 'mac' | 'cloud'
   presentation?: 'modal' | 'home'
@@ -164,7 +164,7 @@ export function NewWorkspaceForm({
       onChange={(location) => updateDraft({ wantsCloud: location === 'cloud' })}
       cloudDisabled={!cloudReachable || !cloudOffered}
       cloudDisabledReason={
-        !cloudReachable ? 'Reconnect to your cloud machine' : 'Choose a project with a Git remote'
+        !cloudReachable ? 'Reconnect to your cloud machine' : 'Choose a repository with a Git remote'
       }
       label="Where the workspace runs"
     />
@@ -180,13 +180,13 @@ export function NewWorkspaceForm({
             className="dropdown-trigger"
             aria-haspopup="menu"
             aria-expanded={listOpen}
-            aria-label={project === null ? 'Choose a project' : `Project: ${project.name}`}
+            aria-label={project === null ? 'Choose a repository' : `Repository: ${project.name}`}
             onClick={() => {
               setMenuOpen(false)
               setListOpen((open) => !open)
             }}
           >
-            <span className="grow nw-project-name">{project?.name ?? 'Choose a project…'}</span>
+            <span className="grow nw-project-name">{project?.name ?? 'Choose a repository…'}</span>
             <span className="dropdown-caret" aria-hidden="true" />
           </button>
         </div>
@@ -198,10 +198,10 @@ export function NewWorkspaceForm({
         >
           {projects.length === 0 ? (
             <div className="popover-label" role="presentation">
-              No projects yet
+              No repositories yet
             </div>
           ) : (
-            <div className="nw-project-list" role="group" aria-label="Projects">
+            <div className="nw-project-list" role="group" aria-label="Repositories">
               {projects.map((p) => (
                 <button
                   key={p.id}
@@ -231,7 +231,7 @@ export function NewWorkspaceForm({
             }}
           >
             <FolderIcon />
-            <span className="grow">Open project…</span>
+            <span className="grow">Add repository…</span>
           </button>
           <button type="button" role="menuitem" className="list-option popover-item" onClick={openClone}>
             <GlobeIcon />
@@ -288,7 +288,7 @@ export function NewWorkspaceForm({
       {presentation === 'modal' && <span className="spacer" />}
       {wantsCloud && project !== null && !inCloud && (
         <span className="nw-hint">
-          {!cloudReachable ? 'Reconnect Cloud to create here' : 'Choose a project with a Git remote'}
+          {!cloudReachable ? 'Reconnect Cloud to create here' : 'Choose a repository with a Git remote'}
         </span>
       )}
       {inCloud && <span className="nw-hint">Starts from what is pushed to the remote</span>}

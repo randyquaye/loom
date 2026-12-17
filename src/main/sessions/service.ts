@@ -52,6 +52,7 @@ import {
 import { readInstructionOverlay } from '../instructions/files'
 import { composeInstructions, composeLegacyInstructions } from '../instructions/compose'
 import { COORDINATOR_INSTRUCTIONS } from '../instructions/coordinator'
+import { updateParentSubagentInstructions } from '../instructions/subagents'
 import { migrateProjectInstructions } from '../instructions/migrate-general'
 import { retireWorkspaceAgentsDoc } from '../instructions/legacy-agents'
 import { assertRuntimeRunning, runtimeFor } from '../runtime'
@@ -74,6 +75,21 @@ import type { SessionMessaging } from './messaging'
 import type { SessionSubagents } from './subagents'
 import type { DelegationOrigin } from '../../shared/delegation'
 import type { PresentationContext } from '../../shared/presentation'
+import { DELIVERY_PROJECT_REPO_PREFIX } from '../../shared/delivery-projects'
+import { projectContextForPrompt, PROJECT_COORDINATOR_INSTRUCTIONS } from '../projects/workspace'
+import type { ProjectTools } from '../projects/tools'
+
+function assertCoordinatorWorkspaceActive(db: Database.Database, workspaceId: string): void {
+  if (
+    db
+      .prepare(
+        'SELECT 1 FROM delivery_projects WHERE coordinator_workspace_id = ? AND retired_at IS NOT NULL'
+      )
+      .get(workspaceId)
+  ) {
+    throw new Error('This Project is retired. Reopen it to continue.')
+  }
+}
 
 type Sink = (push: NumberedSessionEventPush) => void
 
@@ -82,7 +98,15 @@ type TurnStartGuard = (workspaceId: string, actorId?: string) => void
 let turnStartGuard: TurnStartGuard | null = null
 let sessionMessaging: SessionMessaging | null = null
 let sessionSubagents: SessionSubagents | null = null
+type InstalledProjectTools = Omit<ProjectTools, 'environment'> & {
+  environment(sessionId: string, workspacePath: string): Promise<Record<string, string>>
+}
+let projectTools: InstalledProjectTools | null = null
 let changedSink: ((push: { workspaceId: string }) => void) | null = null
+
+export function setProjectTools(next: typeof projectTools): void {
+  projectTools = next
+}
 
 export function setSessionSubagents(next: SessionSubagents | null): void {
   sessionSubagents = next
@@ -226,8 +250,16 @@ const SESSION_COLUMNS = `id, workspace_id AS workspaceId, backend, model, effort
 /** The cap counts open tabs: closed rows stay reopenable and must not block new ones. */
 function assertSessionCapacity(db: Database.Database, workspaceId: string): void {
   const open = db
-    .prepare('SELECT COUNT(*) AS n FROM sessions WHERE workspace_id = ? AND closed_at IS NULL')
-    .get(workspaceId) as { n: number }
+    .prepare(
+      `SELECT w.project_id, COUNT(s.id) AS n FROM workspaces w
+      LEFT JOIN sessions s ON s.workspace_id = w.id AND s.closed_at IS NULL WHERE w.id = ? GROUP BY w.id`
+    )
+    .get(workspaceId) as { n: number; project_id: string } | undefined
+  if (open === undefined) return
+  if (open.project_id.startsWith(DELIVERY_PROJECT_REPO_PREFIX)) {
+    assertCoordinatorWorkspaceActive(db, workspaceId)
+    if (open.n > 0) throw new SessionLimitError('This Project already has an open Coordinator session')
+  }
   if (open.n >= MAX_SESSIONS_PER_WORKSPACE) {
     throw new SessionLimitError(`workspace is limited to ${MAX_SESSIONS_PER_WORKSPACE} sessions`)
   }
@@ -289,11 +321,13 @@ export function createSession(
   parentSessionId?: string
 ): SessionRow {
   assertSessionCapacity(db, input.workspaceId)
+  const workspace = getWorkspace(db, input.workspaceId)
+  const backend = getBackend(input.backend)
+  if (input.backend === 'antigravity' && (workspace?.runtime === 'container' || backend === undefined)) {
+    throw new Error('Antigravity requires a local workspace')
+  }
   // A loop backend executes its tools inside Loom's own process, which is outside the container.
-  if (
-    getWorkspace(db, input.workspaceId)?.runtime === 'container' &&
-    getBackend(input.backend)?.kind === 'loop'
-  ) {
+  if (workspace?.runtime === 'container' && backend?.kind === 'loop') {
     throw new Error(`${input.backend} cannot run in a container workspace; use Claude or Codex`)
   }
   const row: SessionRow = {
@@ -328,6 +362,9 @@ export function createSession(
     row.parentSessionId = parentSessionId
   }
   announceSessions(input.workspaceId)
+  if (workspace?.projectId.startsWith(DELIVERY_PROJECT_REPO_PREFIX)) {
+    queueMicrotask(() => projectTools?.flush())
+  }
   return row
 }
 
@@ -353,7 +390,12 @@ export function sessionEventsAfter(
   })
 }
 
-function recordEvent(db: Database.Database, sessionId: string, event: AgentEvent): NumberedSessionEventPush {
+function recordEvent(
+  db: Database.Database,
+  sessionId: string,
+  event: AgentEvent,
+  messageId?: string
+): NumberedSessionEventPush {
   let stamped = event
   if (event.type === 'user.steer' && event.messageId !== undefined) {
     const waiting = db
@@ -387,6 +429,7 @@ function recordEvent(db: Database.Database, sessionId: string, event: AgentEvent
     db.prepare('INSERT INTO events_rendered (session_id, text) VALUES (?, ?)').run(sessionId, text)
   }
   sessionSubagents?.recordEvent(sessionId, stamped)
+  projectTools?.recordEvent(sessionId, stamped, messageId)
   const row = db.prepare('SELECT workspace_id, closed_at FROM sessions WHERE id = ?').get(sessionId) as {
     workspace_id: string
     closed_at: number | null
@@ -408,8 +451,9 @@ export function appendEvent(
 ): void {
   if (!databaseIsLive(db)) return
   const push = db.transaction(() => {
-    const recorded = recordEvent(db, sessionId, event)
+    const recorded = recordEvent(db, sessionId, event, messageId)
     finishDelivery(db, messageId ?? (event.type === 'user.steer' ? event.messageId : undefined))
+    if (messageId !== undefined) projectTools?.acknowledge(messageId)
     if (recorded.event.type === 'user.steer' && recorded.event.messageId && recorded.event.delegation)
       db.prepare('DELETE FROM queued_messages WHERE id=? AND session_id=?').run(
         recorded.event.messageId,
@@ -426,6 +470,7 @@ export function appendEvent(
   }
   sink?.(push)
   sessionSubagents?.flush()
+  if (event.type === 'turn.done') projectTools?.flush()
   if (event.type === 'turn.started' || event.type === 'question.resolved')
     void deliverSubagentQueue(db, sessionId)
 }
@@ -564,6 +609,7 @@ async function pump(db: Database.Database, sessionId: string, session: RunningSe
       live.delete(sessionId)
       if (!settled) {
         sessionSubagents?.finishStream(sessionId, failed ? 'error' : 'end')
+        projectTools?.finishStream(sessionId, failed ? 'error' : 'end')
         settleTurn(db, sessionId, !failed)
       }
     }
@@ -571,6 +617,7 @@ async function pump(db: Database.Database, sessionId: string, session: RunningSe
     if (databaseIsLive(db) && live.get(sessionId) === session) {
       appendError(db, sessionId, 'stream', error)
       sessionSubagents?.finishStream(sessionId, 'error')
+      projectTools?.finishStream(sessionId, 'error')
       live.delete(sessionId)
       settleTurn(db, sessionId, false)
     }
@@ -1119,6 +1166,8 @@ async function sendPreparedTurn(
   // refusal. Settle first; an already-ready workspace adds no await, so the queueing path
   // behind a running turn keeps its no-tick promise.
   const gate = getWorkspaceOrThrow(db, row.workspace_id)
+  const projectCoordinator = gate.projectId.startsWith(DELIVERY_PROJECT_REPO_PREFIX)
+  if (projectCoordinator) assertCoordinatorWorkspaceActive(db, gate.id)
   if (gate.state !== 'ready') {
     const settled = gate.state === 'error' ? gate : await waitForWorkspaceSettled(db, gate.id)
     if (settled.state !== 'ready') throw new WorkspaceNotReadyError(gate.id, settled.state)
@@ -1182,7 +1231,7 @@ async function sendPreparedTurn(
     )
     recorded = true
     // Titles and checkpoints describe what the user asked, not the inlined files.
-    if (isFirstPrompt && input.peer === undefined && input.delegation === undefined) {
+    if (!projectCoordinator && isFirstPrompt && input.peer === undefined && input.delegation === undefined) {
       const asked = input.promptText ?? input.displayText ?? body
       // An excerpt at once, so the list is never blank; the model's name follows.
       setTitle(db, sessionId, excerptTitle(asked))
@@ -1210,7 +1259,7 @@ async function sendPreparedTurn(
     const botOwner =
       gate.ownerId !== null &&
       db.prepare("SELECT 1 FROM org_members WHERE user_id=? AND kind='bot'").get(gate.ownerId) !== undefined
-    if (wsRow !== undefined) {
+    if (wsRow !== undefined && !projectCoordinator) {
       // Bot metadata was prepared before repository code started; never follow later context mutations.
       const parentWorkspace =
         row.parent_session_id === null
@@ -1245,7 +1294,7 @@ async function sendPreparedTurn(
         .prepare('SELECT worktree_path FROM workspaces WHERE id = ?')
         .get(row.workspace_id) as { worktree_path: string } | undefined
       if (worktree === undefined) throw new Error(`unknown workspace ${row.workspace_id}`)
-      if (row.instruction_snapshot !== null) {
+      if (row.instruction_snapshot !== null && !projectCoordinator) {
         const retirement = await retireWorkspaceAgentsDoc(worktree.worktree_path, () =>
           instructionPrompt(db, row.workspace_id, true, true)
         )
@@ -1260,15 +1309,24 @@ async function sendPreparedTurn(
       }
       const baseInstructions =
         row.instruction_snapshot ||
-        (await instructionPrompt(db, row.workspace_id, row.backend === 'gemini' || row.backend === 'qwen'))
+        (projectCoordinator
+          ? composeInstructions({
+              repositoryInstructions: [],
+              overlay: await instructionOverlay(gate.projectId),
+              general: null,
+              envNames: [],
+              projectCoordinator: true
+            })
+          : await instructionPrompt(db, row.workspace_id, row.backend === 'gemini' || row.backend === 'qwen'))
       let systemPromptAppend = baseInstructions
-      const coordinatorInstructions =
-        gate.coordinatorSessions && row.parent_session_id === null && !botOwner
+      const coordinatorInstructions = projectCoordinator
+        ? `\n\n${PROJECT_COORDINATOR_INSTRUCTIONS}`
+        : gate.coordinatorSessions && row.parent_session_id === null && !botOwner
           ? `\n\n${COORDINATOR_INSTRUCTIONS}`
           : ''
       const instructionLimit = MAX_SESSION_INSTRUCTION_CHARS - coordinatorInstructions.length
-      const subagentEnv = sessionSubagents?.environment(sessionId) ?? {}
-      const subagentInstructions = sessionSubagents?.instructions(sessionId) ?? ''
+      const subagentEnv = projectCoordinator ? {} : (sessionSubagents?.environment(sessionId) ?? {})
+      const subagentInstructions = projectCoordinator ? '' : (sessionSubagents?.instructions(sessionId) ?? '')
       if (row.parent_session_id !== null && (!subagentEnv.LOOM_SUBAGENT_TOKEN || !subagentInstructions))
         throw new Error('Owned subagent control is unavailable')
       if (!current()) return
@@ -1281,13 +1339,21 @@ async function sendPreparedTurn(
       const runtime = runtimeFor(gate, loomDataRoot)
       await runtime.ensureRunning()
       if (!current()) return
-      const { env: workspaceEnv, configuredEnv } = await workspaceEnvironment(db, row.workspace_id)
+      const { env: workspaceEnv, configuredEnv } = projectCoordinator
+        ? {
+            env: { LOOM_WORKSPACE_NAME: gate.name, LOOM_IS_LOCAL: '1' } as Record<string, string>,
+            configuredEnv: {}
+          }
+        : await workspaceEnvironment(db, row.workspace_id)
       let env = workspaceEnv
       delete env.LOOM_MESSAGE_URL
       delete env.LOOM_MESSAGE_TOKEN
       delete env.LOOM_SUBAGENT_URL
       delete env.LOOM_SUBAGENT_TOKEN
-      const messagingEnv = sessionMessaging?.environment(sessionId) ?? {}
+      delete env.LOOM_PROJECT_URL
+      delete env.LOOM_PROJECT_TOKEN
+      delete env.LOOM_PROJECT_MAILBOX
+      const messagingEnv = projectCoordinator ? {} : (sessionMessaging?.environment(sessionId) ?? {})
       try {
         env = await prepareWorktreeTool(
           runtime,
@@ -1296,9 +1362,19 @@ async function sendPreparedTurn(
           env
         )
         const advertised = `${baseInstructions}\n\n${WORKTREE_TOOL_INSTRUCTIONS}`
-        if (!baseInstructions.includes(WORKTREE_TOOL_INSTRUCTIONS) && advertised.length <= instructionLimit)
+        if (
+          !projectCoordinator &&
+          !baseInstructions.includes(WORKTREE_TOOL_INSTRUCTIONS) &&
+          advertised.length <= instructionLimit
+        )
           systemPromptAppend = advertised
+        if (projectCoordinator) {
+          const toolEnv = await projectTools?.environment(sessionId, gate.worktreePath)
+          if (!toolEnv?.LOOM_PROJECT_TOKEN) throw new Error('Project tools are unavailable')
+          env = { ...env, ...toolEnv }
+        }
         if (subagentInstructions !== '') {
+          systemPromptAppend = updateParentSubagentInstructions(systemPromptAppend)
           const withSubagents = systemPromptAppend.includes(subagentInstructions)
             ? systemPromptAppend
             : `${systemPromptAppend}\n\n${subagentInstructions}`
@@ -1318,6 +1394,7 @@ async function sendPreparedTurn(
           }
         }
       } catch {
+        if (projectCoordinator) throw new Error('Could not install the Project Coordinator tools')
         if (row.parent_session_id !== null)
           throw new Error('Could not install mandatory subagent instructions and tools')
         // An optional helper must not block existing agents or follow an unsafe .context symlink.
@@ -1370,7 +1447,10 @@ async function sendPreparedTurn(
     turnStartGuard?.(gate.id, input.actorId)
     assertPeerDelivery(sessionId, input)
     assertDelegationDelivery(sessionId, input)
-    const prompt = presentationPrompt(db, sessionId, input)
+    const projectContext =
+      projectCoordinator && isFirstPrompt ? await projectContextForPrompt(gate.worktreePath) : ''
+    if (!current()) return
+    const prompt = `${projectContext}${presentationPrompt(db, sessionId, input)}`
     const commandText = session.listCommands && typedSlashText(input)
     if (commandText !== undefined) await session.send(prompt, [], commandText)
     else if (input.images.length === 0) await session.send(prompt)
@@ -1629,6 +1709,7 @@ export async function answerSessionQuestion(
 export function closeSession(sessionId: string): void {
   sessionMessaging?.revoke(sessionId)
   sessionSubagents?.revoke(sessionId)
+  projectTools?.revoke(sessionId)
   promotions.delete(sessionId)
   preparing.get(sessionId)?.controller.abort()
   preparing.delete(sessionId)
@@ -1663,6 +1744,7 @@ export function stopSessionWork(db: Database.Database, sessionId: string): void 
   closeSession(sessionId)
   queueSink?.({ sessionId, items: [] })
   if (push !== undefined) sink?.(push)
+  projectTools?.flush()
 }
 
 /** Stops a workspace's live work without closing tabs or discarding their saved input. */
@@ -1706,6 +1788,7 @@ export function suspendWorkspaceSessions(db: Database.Database, workspaceId: str
       queueSink?.({ sessionId: id, items: sessionQueue(id) })
     }
   }
+  projectTools?.flush()
 }
 
 /** Marks the row closed and tears down any live backend session for it. */
@@ -1731,6 +1814,7 @@ export function closeOwnedSessionRow(db: Database.Database, sessionId: string): 
   })()
   closeSession(sessionId)
   if (push !== undefined) sink?.(push)
+  projectTools?.flush()
   const workspace = db.prepare('SELECT workspace_id AS id FROM sessions WHERE id=?').get(sessionId) as
     { id: string } | undefined
   if (workspace !== undefined) announceSessions(workspace.id)

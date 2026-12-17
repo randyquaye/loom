@@ -41,7 +41,10 @@ export function Loadout() {
   }, [loadModels])
 
   const options = BACKEND_IDS.flatMap((b) =>
-    (modelsByBackend[b] ?? []).map((m) => ({ value: optionValue(b, m.id), label: `${b} · ${m.label}` }))
+    (modelsByBackend[b] ?? []).map((m) => ({
+      value: optionValue(b, m.id),
+      label: `${b === 'antigravity' ? 'Antigravity' : b} · ${m.label}`
+    }))
   )
   const selected = options.some((o) => o.value === pick) ? pick : (options[0]?.value ?? '')
   const parsed = parseOption(selected)

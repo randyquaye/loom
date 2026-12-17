@@ -12,7 +12,7 @@ import type {
 } from '../../shared/ipc-contract'
 import type { AgentModes } from '../../shared/models'
 import { readRepoSettings } from '../config/repo-settings'
-import { getProjectOrThrow } from '../db/repos/projects'
+import { getProjectOrThrow, insertProject, repoPathTaken } from '../db/repos/projects'
 import {
   allocatePort,
   deleteWorkspace,
@@ -63,8 +63,8 @@ export function setWorkspaceStateSink(fn: StateSink): void {
   stateSink = fn
 }
 
-function pushState(workspaceId: string, state: WorkspaceState): void {
-  stateSink?.({ workspaceId, state })
+function pushState(workspace: WorkspaceRow, state: WorkspaceState): void {
+  stateSink?.({ workspaceId: workspace.id, projectId: workspace.projectId, state })
 }
 
 /** Pushes the live row (state plus display name) so model renames reach the sidebar live. */
@@ -125,11 +125,15 @@ export interface CreateWorkspaceInput {
   db: Database.Database
   dataRoot: string
   projectId: string
+  /** A newly initialized repository can be registered atomically with its first workspace. */
+  newRepository?: ProjectRow
   name: string
   /** A trusted invocation may reserve identity before asynchronous initialization. */
   id?: string
   /** Trusted authority check at insertion and before runtime/setup launch. */
   beforeInsert?: () => void
+  /** Trusted linking or bookkeeping in the workspace insertion transaction. */
+  afterInsert?: (workspace: WorkspaceRow) => void
   /** Trusted files are prepared after checkout, before any repository runtime or setup code starts. */
   prepareWorkspace?: (workspace: WorkspaceRow) => Promise<void>
   baseRef?: string | null
@@ -270,9 +274,11 @@ export async function createWorkspace({
   db,
   dataRoot,
   projectId,
+  newRepository,
   name,
   id,
   beforeInsert,
+  afterInsert,
   prepareWorkspace,
   baseRef = null,
   sourcePath,
@@ -282,7 +288,8 @@ export async function createWorkspace({
   modes = null,
   coordinatorSessions = false
 }: CreateWorkspaceInput): Promise<WorkspaceRow> {
-  const project = getProjectOrThrow(db, projectId)
+  const project = newRepository ?? getProjectOrThrow(db, projectId)
+  if (project.id !== projectId) throw new Error('Workspace repository ID does not match.')
   assertValidWorkspaceName(name)
   if (runtime === 'container' && checkout !== 'clone') {
     throw new Error(
@@ -317,7 +324,13 @@ export async function createWorkspace({
   try {
     db.transaction(() => {
       beforeInsert?.()
+      if (newRepository !== undefined) {
+        if (repoPathTaken(db, newRepository.repoPath))
+          throw new Error('This repository is already registered.')
+        insertProject(db, newRepository)
+      }
       insertWorkspace(db, workspace, modes)
+      afterInsert?.(workspace)
     })()
   } catch (err) {
     if (isUniqueViolation(err)) throw new WorkspaceNameTakenError(project.name, name)
@@ -441,7 +454,7 @@ async function initializeWorkspace(input: InitializeInput): Promise<void> {
     )
     input.beforeInsert?.()
     setWorkspaceState(db, workspace.id, 'setting_up')
-    pushState(workspace.id, 'setting_up')
+    pushState(workspace, 'setting_up')
     const runtime = runtimeFor(workspace, input.dataRoot)
     input.beforeInsert?.()
     await runtime.ensureRunning()
@@ -466,12 +479,12 @@ async function initializeWorkspace(input: InitializeInput): Promise<void> {
       }
     }
     setWorkspaceState(db, workspace.id, 'ready')
-    pushState(workspace.id, 'ready')
+    pushState(workspace, 'ready')
     await log('ready')
   } catch (err) {
     await log(`error: ${String(err)}`)
     setWorkspaceState(db, workspace.id, 'error')
-    pushState(workspace.id, 'error')
+    pushState(workspace, 'error')
     // A failure before the setup step has no setup log of its own; point the UI at the
     // init log instead of leaving the banner saying "unavailable".
     if (getWorkspaceOrThrow(db, workspace.id).setupLogPath === null) {

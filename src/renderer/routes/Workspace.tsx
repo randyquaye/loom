@@ -426,6 +426,7 @@ export function Workspace({
                   workspaceId={workspaceId}
                   sessionId={activeId === '' ? null : activeId}
                   disabled={!ready}
+                  allowAntigravity={workspace?.cloud !== true && workspace?.runtime !== 'container'}
                 />
               )}
             </div>

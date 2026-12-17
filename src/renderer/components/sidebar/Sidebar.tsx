@@ -1,12 +1,14 @@
 import { useCloud } from '../../state/cloud'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BranchPrState, ProjectRow, WorkspaceRow } from '../../../shared/ipc-contract'
+import { useDeliveryProjects } from '../../state/delivery-projects'
 import { unreadCount, useNotifications } from '../../state/notifications'
 import { useProjects } from '../../state/projects'
 import { useUi } from '../../state/ui'
 import { RemoveProjectModal } from '../modals/RemoveProjectModal'
-import { BellIcon, HomeIcon, MoreIcon, PlusIcon, SearchIcon, SettingsIcon } from '../ui/icons'
+import { BellIcon, HomeIcon, MoreIcon, PlusIcon, SearchIcon, SettingsIcon, TicketIcon } from '../ui/icons'
 import { DeleteWorkspaceModal } from './DeleteWorkspaceModal'
+import { DeliveryProjectCreateButton, DeliveryProjects, SidebarViewSwitcher } from './DeliveryProjects'
 import { SettingsNav } from './SettingsNav'
 import { RowMenu, WorkspaceItem } from './WorkspaceItem'
 import './sidebar.css'
@@ -26,7 +28,7 @@ function ProjectActions({ project, onRemove }: { project: ProjectRow; onRemove: 
         ref={triggerRef}
         type="button"
         className="icon-btn row-action"
-        title="Project actions"
+        title="Repository actions"
         aria-label={`Actions for ${project.name}`}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -48,7 +50,7 @@ function ProjectActions({ project, onRemove }: { project: ProjectRow; onRemove: 
               onRemove()
             }}
           >
-            Remove project…
+            Remove repository…
           </button>
         </RowMenu>
       )}
@@ -115,12 +117,24 @@ function useBranchPrs(targets: Array<{ projectId: string; cloud: boolean }>): Re
 
 export function Sidebar() {
   const { projects, workspacesByProject, error, load } = useProjects()
+  const {
+    projects: deliveryProjects,
+    loading: deliveryLoading,
+    error: deliveryError,
+    load: loadDelivery,
+    create: createDelivery,
+    link: linkDelivery,
+    unlink: unlinkDelivery,
+    setRetired: setDeliveryRetired
+  } = useDeliveryProjects()
   // Provider detail lives in Settings; the sidebar only signals that something needs attention.
   const needsSetup = useProjects((s) => Object.values(s.statusByProvider).filter((v) => v !== 'ready').length)
   const settingsHint =
     needsSetup > 0 ? `${needsSetup} provider(s) need setup` : 'Providers, keys and default models'
   const unread = useNotifications(unreadCount)
   const route = useUi((s) => s.route)
+  const view = useUi((s) => s.sidebarView)
+  const setView = useUi((s) => s.setSidebarView)
   const navigate = useUi((s) => s.navigate)
   const leaveSettings = useUi((s) => s.leaveSettings)
   const openAddProject = useUi((s) => s.openAddProject)
@@ -174,6 +188,32 @@ export function Sidebar() {
   useEffect(() => {
     void load()
   }, [load])
+  useEffect(() => {
+    if (view !== 'projects') return
+    void loadDelivery()
+    return window.loom.onWorkspaceState(() => {
+      void loadDelivery()
+    })
+  }, [view, loadDelivery])
+
+  const deliveryWorkspaces =
+    view === 'projects'
+      ? projects.flatMap((repository) =>
+          (workspacesByProject[repository.id] ?? []).map((workspace) => ({
+            id: workspace.id,
+            name: workspace.name,
+            repositoryName: repository.name,
+            linkable:
+              workspace.state === 'ready' &&
+              workspace.runtime === 'machine' &&
+              !workspace.archived &&
+              !workspace.cloud &&
+              !workspace.bot &&
+              workspace.ownerId === null
+          }))
+        )
+      : []
+  const visibleRepositories = view === 'repositories' ? projects : []
 
   const activeWorkspaceId = route.name === 'workspace' ? route.workspaceId : null
   const selectedProjectId =
@@ -212,6 +252,18 @@ export function Sidebar() {
             </span>
             <span className="grow">Home</span>
           </button>
+          <button
+            type="button"
+            className="side-foot-btn"
+            data-active={route.name === 'tickets'}
+            aria-current={route.name === 'tickets' ? 'page' : undefined}
+            onClick={() => navigate({ name: 'tickets' })}
+          >
+            <span className="side-foot-glyph">
+              <TicketIcon />
+            </span>
+            <span className="grow">Tickets</span>
+          </button>
           <button type="button" className="side-foot-btn" title="Search" onClick={openPalette}>
             <span className="side-foot-glyph">
               <SearchIcon />
@@ -226,17 +278,55 @@ export function Sidebar() {
           ) : (
             <>
               <div className="section-head">
-                <span className="section-label grow">Projects</span>
-                <button
-                  className="icon-btn"
-                  title="New project"
-                  aria-label="New project"
-                  onClick={openAddProject}
-                >
-                  <PlusIcon />
-                </button>
+                <SidebarViewSwitcher view={view} onChange={setView} />
+                {view === 'projects' ? (
+                  <DeliveryProjectCreateButton
+                    onCreateProject={async (name) => {
+                      const project = await createDelivery(name)
+                      navigate({ name: 'project-coordinator', projectId: project.id })
+                    }}
+                  />
+                ) : (
+                  <button
+                    className="icon-btn"
+                    title="Add repository"
+                    aria-label="Add repository"
+                    onClick={openAddProject}
+                  >
+                    <PlusIcon />
+                  </button>
+                )}
               </div>
-              {projects.map((project) => {
+              {view === 'projects' &&
+                (deliveryLoading && deliveryProjects.length === 0 ? (
+                  <div className="side-empty" role="status">
+                    Loading projects…
+                  </div>
+                ) : (
+                  <DeliveryProjects
+                    projects={deliveryProjects}
+                    workspaces={deliveryWorkspaces}
+                    activeWorkspaceId={activeWorkspaceId}
+                    activeProjectId={route.name === 'project-coordinator' ? route.projectId : null}
+                    onSetRetired={async (projectId, retired) => {
+                      await setDeliveryRetired(projectId, retired)
+                      const current = useUi.getState().route
+                      if (
+                        retired &&
+                        current.name === 'project-coordinator' &&
+                        current.projectId === projectId
+                      ) {
+                        navigate({ name: 'home' })
+                      }
+                    }}
+                    onLinkWorkspace={linkDelivery}
+                    onUnlinkWorkspace={unlinkDelivery}
+                    onOpenWorkspace={(workspaceId) => navigate({ name: 'workspace', workspaceId })}
+                    onOpenCoordinator={(projectId) => navigate({ name: 'project-coordinator', projectId })}
+                    error={deliveryError}
+                  />
+                ))}
+              {visibleRepositories.map((project) => {
                 const workspaces = workspacesByProject[project.id] ?? []
                 const live = workspaces.filter((w) => !w.archived)
                 const archived = workspaces.filter((w) => w.archived)
@@ -310,10 +400,10 @@ export function Sidebar() {
                   </div>
                 )
               })}
-              {projects.length === 0 && (
-                <div className="side-empty">No projects yet. Add a git repository to begin.</div>
+              {view === 'repositories' && projects.length === 0 && (
+                <div className="side-empty">Add a Git repository to begin.</div>
               )}
-              {error && <div className="side-empty side-error">{error}</div>}
+              {view === 'repositories' && error && <div className="side-empty side-error">{error}</div>}
             </>
           )}
         </div>

@@ -3,6 +3,7 @@ import { authStatusFor, getBackend } from '../agents/registry'
 import { handle, secretPresence, type IpcDeps } from './registry'
 import { registerCloudIpc } from './cloud'
 import { registerCommentsIpc } from './comments'
+import { registerDeliveryProjectsIpc } from './delivery-projects'
 import { registerEnvIpc } from './env'
 import { registerExportIpc } from './export'
 import { registerFilesIpc } from './files'
@@ -66,6 +67,7 @@ export function registerIpc(
   handle('providers:models', async ({ backend }) => (await getBackend(backend)?.listModels()) ?? [])
 
   registerProjectsIpc(deps)
+  registerDeliveryProjectsIpc(deps)
   registerWorkspacesIpc(deps, placement)
   registerGitIpc(deps)
   registerGithubIpc(deps)

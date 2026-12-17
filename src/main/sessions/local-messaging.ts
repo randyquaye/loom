@@ -5,7 +5,16 @@ import { getRequestListener } from '@hono/node-server'
 import { Hono } from 'hono'
 import { createSessionMessaging } from './messaging'
 import { createSessionSubagents } from './subagents'
-import { receiveSessionMessage, sessionActivity, setSessionMessaging, setSessionSubagents } from './service'
+import { createProjectTools } from '../projects/tools'
+import { createProjectMailbox } from '../projects/mailbox'
+import {
+  receiveSessionMessage,
+  sendTurn,
+  sessionActivity,
+  setProjectTools,
+  setSessionMessaging,
+  setSessionSubagents
+} from './service'
 
 /** The desktop hosts the same messaging routes without starting a cloud runner. */
 export async function startLocalSessionMessaging(
@@ -47,11 +56,44 @@ export async function startLocalSessionMessaging(
   })
   server.on('error', (error) => console.warn('[loom] Session messaging:', error))
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  const projectTools =
+    dataRoot === undefined
+      ? null
+      : createProjectTools({
+          db,
+          dataRoot,
+          url: `${url}/project`,
+          active: (sessionId) => sessionActivity().bySession[sessionId] !== undefined,
+          launch: (id, text, operationId) => sendTurn(db, id, text, [], [], operationId),
+          notify: (id, text, operationId) => sendTurn(db, id, text, [], [], operationId)
+        })
+  if (projectTools !== null) routes.route('/', projectTools.routes)
+  const mailbox = projectTools === null ? null : createProjectMailbox(projectTools.routes)
   setSessionMessaging(messaging)
   setSessionSubagents(subagents)
+  setProjectTools(
+    projectTools === null || mailbox === null
+      ? null
+      : {
+          ...projectTools,
+          async environment(sessionId, workspacePath) {
+            const env = projectTools.environment(sessionId)
+            const token = env.LOOM_PROJECT_TOKEN
+            if (!token) return env
+            return { ...env, ...(await mailbox.prepare(sessionId, workspacePath, token)) }
+          },
+          revoke(sessionId) {
+            mailbox.revoke(sessionId)
+            projectTools.revoke(sessionId)
+          }
+        }
+  )
+  projectTools?.flush()
   return () => {
     setSessionMessaging(null)
     setSessionSubagents(null)
+    setProjectTools(null)
+    mailbox?.close()
     server.close()
     server.closeAllConnections()
   }

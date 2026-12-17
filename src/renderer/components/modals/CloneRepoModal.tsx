@@ -175,7 +175,7 @@ export function CloneRepoModal({
           <div id={`${baseId}-list`} className="clone-list" role="listbox" aria-label="Recent repos">
             {repos.length === 0 && (
               <div className="clone-empty">
-                {q === '' ? 'No cloned projects yet.' : `No repos match “${query}”.`}
+                {q === '' ? 'No cloned repositories yet.' : `No repositories match “${query}”.`}
               </div>
             )}
             {repos.map((p, i) => (

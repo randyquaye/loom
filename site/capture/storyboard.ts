@@ -99,12 +99,12 @@ export function demoStoryboard(): Step[] {
   })
   // Pauses are short: the pointer's travel to each target is the human pace.
   return [
-    // A second project, and a task in a new workspace.
-    { after: 900, kind: 'click', target: (win) => win.getByRole('button', { name: 'New project' }) },
-    { after: 400, kind: 'click', target: (win) => win.getByRole('menuitem', { name: 'Open GitHub project' }) },
+    // A second repository, and a task in a new workspace.
+    { after: 900, kind: 'click', target: (win) => win.getByRole('button', { name: 'Add repository' }) },
+    { after: 400, kind: 'click', target: (win) => win.getByRole('menuitem', { name: 'Open GitHub repository' }) },
     { after: 400, kind: 'type', target: (win) => win.getByPlaceholder('https://github.com/user/repo.git'), text: REPO_URL },
     { after: 200, kind: 'click', target: (win) => win.getByRole('button', { name: /Clone repo/ }) },
-    { after: 0, kind: 'wait', target: (win) => win.getByRole('button', { name: 'Project: hello-world' }) },
+    { after: 0, kind: 'wait', target: (win) => win.getByRole('button', { name: 'Repository: hello-world' }) },
     { after: 500, kind: 'type', target: prompt, text: PROMPT },
     { after: 300, kind: 'send', target: (win) => win.locator('.nw-modal').getByRole('button', { name: 'Create' }), by: 'click' },
     { after: 150, kind: 'emit', event: { type: 'turn.started', turnId: first, at: 0 } },

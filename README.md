@@ -18,14 +18,18 @@ tasks. See [agent tools](docs/agent-tools.md) for discovery, examples, and voice
 
 ## Providers
 
-| Backend | Execution path                                           | Auth                                   |
-| ------- | -------------------------------------------------------- | -------------------------------------- |
-| codex   | CLI subprocess (`codex exec --json`)                     | ChatGPT subscription, owned by the CLI |
-| claude  | CLI subprocess (`claude -p --output-format=stream-json`) | Claude subscription, owned by the CLI  |
-| gemini  | own agent loop over `streamGenerateContent`              | API key in macOS Keychain              |
-| qwen    | own agent loop over DashScope OpenAI-compatible SSE      | API key in macOS Keychain              |
+| Backend     | Execution path                                           | Auth                                   |
+| ----------- | -------------------------------------------------------- | -------------------------------------- |
+| codex       | CLI subprocess (`codex exec --json`)                     | ChatGPT subscription, owned by the CLI |
+| claude      | CLI subprocess (`claude -p --output-format=stream-json`) | Claude subscription, owned by the CLI  |
+| gemini      | own agent loop over `streamGenerateContent`              | API key in macOS Keychain              |
+| qwen        | own agent loop over DashScope OpenAI-compatible SSE      | API key in macOS Keychain              |
+| antigravity | Antigravity CLI (`agy acp`, local workspaces)            | Google sign-in managed by the CLI      |
 
-Both paths emit one normalized `AgentEvent` stream (`src/shared/events.ts`), so the chat
+Install Antigravity CLI and run `agy acp --login` or use your existing sign-in.
+Add a Gemini model under Settings → Default models. [Antigravity setup](https://antigravity.google/docs/cli/acp/)
+
+All providers emit one normalized `AgentEvent` stream (`src/shared/events.ts`), so the chat
 UI, the Markdown exporter and full-text search never see provider-specific shapes.
 
 ## Layout

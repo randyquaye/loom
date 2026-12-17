@@ -15,7 +15,7 @@ type RpcProcess = Pick<ChildProcessWithoutNullStreams, 'stdin' | 'stdout'> & {
 }
 
 /** Bidirectional JSONL transport; the caller owns spawning and stopping the child. */
-export function createRpcTransport(child: RpcProcess, onCall: (call: RpcCall) => void) {
+export function createRpcTransport(child: RpcProcess, onCall: (call: RpcCall) => void, jsonrpc?: '2.0') {
   const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>()
   const reader = createInterface({ input: child.stdout, crlfDelay: Infinity })
   let nextId = 1
@@ -69,10 +69,10 @@ export function createRpcTransport(child: RpcProcess, onCall: (call: RpcCall) =>
   child.once('close', (code, signal) => fail(new Error(`JSON-RPC process closed (${signal ?? code})`)))
   child.stdin.once('error', fail)
 
-  function write(message: unknown): Promise<void> {
+  function write(message: object): Promise<void> {
     return new Promise((resolve, reject) => {
       if (failure !== undefined) return reject(failure)
-      child.stdin.write(`${JSON.stringify(message)}\n`, (error) => {
+      child.stdin.write(`${JSON.stringify({ jsonrpc, ...message })}\n`, (error) => {
         if (error) {
           fail(error)
           reject(error)

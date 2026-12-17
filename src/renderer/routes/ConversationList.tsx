@@ -28,7 +28,9 @@ export function ConversationList({ workspaces }: { workspaces: WorkspaceRow[] })
     <button key={workspace.id} type="button" className="home-card" onClick={() => void resume(workspace.id)}>
       <BranchIcon />
       <span className="grow home-card-name">{workspace.name}</span>
-      <span className="home-card-project">{projectNames.get(workspace.projectId) ?? 'Unknown project'}</span>
+      <span className="home-card-project">
+        {projectNames.get(workspace.projectId) ?? 'Unknown repository'}
+      </span>
       <span className="home-time">{relativeTime(workspace.createdAt)}</span>
     </button>
   ))

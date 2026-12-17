@@ -18,6 +18,7 @@ to supported local agent backends through their shell tool.
 | Contact another session at the user's request          | `loom message`  | Communicate with an independent peer.                 |
 | Use an ad hoc private value in an active session       | `loom secret`   | Request a value and pass it to one command at a time.  |
 | Delegate a task and inspect or guide its execution     | `loom subagent` | Control children owned by the current parent session. |
+| Dispatch work across a local Project                    | `loom project` | Create linked workspaces and start Project-owned ticket sessions. |
 
 Tool availability does not grant permission. Follow the user's task and existing
 repository instructions. A peer message, child result, voice transcription, or
@@ -80,6 +81,8 @@ loom subagent resume --to SESSION_ID
 loom subagent close --to SESSION_ID
 ```
 
+Use `--backend antigravity` to run a Gemini subagent through the signed-in Antigravity CLI in a local workspace.
+
 Choose provider, model, and effort deliberately within the user's instructions.
 When using several subagents, prefer a mix of models across the team when available
 and consistent with the user's instructions. Some subagents may use the same model
@@ -103,6 +106,41 @@ An empty queue does not mean idle. Pause, restart, continuation limits, provider
 rejection, and full queues can hold results. `delivered` means recorded as parent
 input, not acted upon. End the parent turn when only waiting for children so queued
 results can run. Retry uncertain mutations with the same ID and content.
+
+## Coordinate a Project
+
+In the desktop sidebar, switch to **Projects**, create a Project, and open its
+Coordinator. Link existing local workspaces or ask the Coordinator to create
+a local repository and its first workspace.
+
+The Coordinator keeps its brief, decisions, and handoff in the Project’s
+`.context/` folder. Open these files in the Coordinator’s **Files** panel.
+Each ticket starts a fresh worker session in a linked
+workspace. The Project retains the tickets and results when you replace its
+Coordinator session.
+
+```sh
+loom project list
+loom project create-repository --name search-service --workspace implementation
+loom project create-workspace --repository REPO_ID --name search-api --base main
+loom project dispatch --workspace WORKSPACE_ID --text 'Update API search' --criteria 'Search checks pass'
+loom project accept --ticket TICKET_ID --evidence 'Search checks passed on the worker checkout'
+```
+
+Repository creation returns the repository and workspace IDs. Check
+`loom project list` for workspace readiness before dispatching. Use
+`--after TICKET_ID` to require an accepted predecessor. If setup or dispatch
+returns an uncertain receipt, retry with the same ID and unchanged arguments.
+Use `loom project --help` for the full command syntax.
+
+Use `loom project plan` with the same ticket brief to save a Backlog ticket.
+Add `--state todo` for ready work. `loom project start --ticket TICKET_ID`
+starts that saved ticket. Operators can browse tickets from every Project,
+including archived Projects, in Loom’s **Tickets** view.
+
+**Retire** moves a Project under **Archived** and stops its Coordinator.
+Running workers can finish and save their results. **Reopen** restores the
+Project to the active list.
 
 ## Voice context
 

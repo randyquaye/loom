@@ -16,7 +16,7 @@ export interface LoadoutEntry {
 }
 
 function isBackend(v: unknown): v is BackendId {
-  return typeof v === 'string' && (BACKEND_IDS as string[]).includes(v)
+  return BACKEND_IDS.some((id) => id === v)
 }
 
 function isEffort(v: unknown): v is Effort {

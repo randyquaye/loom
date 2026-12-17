@@ -121,6 +121,15 @@ const api: LoomApi = {
     clone: (url, location, overwrite) => invoke('projects:clone', { url, location, overwrite }),
     setPrompts: (input) => invoke('projects:setPrompts', input)
   },
+  deliveryProjects: {
+    list: () => invoke('deliveryProjects:list', undefined),
+    tickets: () => invoke('deliveryProjects:tickets', undefined),
+    setRetired: (projectId, retired) => invoke('deliveryProjects:setRetired', { projectId, retired }),
+    create: (name) => invoke('deliveryProjects:create', { name }),
+    link: (projectId, workspaceId) => invoke('deliveryProjects:link', { projectId, workspaceId }),
+    unlink: (projectId, workspaceId) => invoke('deliveryProjects:unlink', { projectId, workspaceId }),
+    start: (input) => invoke('deliveryProjects:start', input)
+  },
   instructions: {
     get: (scope, projectId) => invoke('instructions:get', { scope, projectId: projectId ?? null }),
     set: (scope, projectId, text) => invoke('instructions:set', { scope, projectId: projectId ?? null, text })

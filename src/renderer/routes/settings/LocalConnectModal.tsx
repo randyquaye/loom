@@ -4,8 +4,13 @@ import { CopyIcon } from '../../components/ui/icons'
 import type { AuthStatus } from '../../../shared/models'
 import type { GithubStatus } from '../../../shared/ipc-contract'
 
-const COMMANDS = { claude: 'claude auth login', codex: 'codex login', github: 'gh auth login' }
-const NAMES = { claude: 'Claude', codex: 'Codex', github: 'GitHub' }
+const COMMANDS = {
+  claude: 'claude auth login',
+  codex: 'codex login',
+  antigravity: 'agy acp --login',
+  github: 'gh auth login'
+}
+const NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', github: 'GitHub' }
 
 export function LocalConnectModal({
   provider,

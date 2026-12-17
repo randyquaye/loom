@@ -62,7 +62,7 @@ export function QuickStartModal({
     } catch (err) {
       const taken = String(err).includes('PROJECT_LOCATION_REJECTED')
       push(
-        taken ? `A project folder named ${slug} already exists` : `Quick start failed: ${String(err)}`,
+        taken ? `A repository folder named ${slug} already exists` : `Quick start failed: ${String(err)}`,
         'err'
       )
       setBusy(false)
@@ -76,7 +76,7 @@ export function QuickStartModal({
   return createPortal(
     <Modal
       open
-      title="Quick start project"
+      title="New repository"
       onClose={onClose}
       footer={
         <>

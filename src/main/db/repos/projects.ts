@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3'
+import { DELIVERY_PROJECT_REPO_PREFIX } from '../../../shared/delivery-projects'
 import type { ProjectPromptsInput, ProjectRow } from '../../../shared/ipc-contract'
 
 export interface DbProjectRow {
@@ -30,8 +31,8 @@ export function toProjectRow(row: DbProjectRow): ProjectRow {
 
 export function listProjects(db: Database.Database): ProjectRow[] {
   const rows = db
-    .prepare(`SELECT ${COLUMNS} FROM projects ORDER BY created_at ASC, name ASC`)
-    .all() as DbProjectRow[]
+    .prepare(`SELECT ${COLUMNS} FROM projects WHERE id NOT LIKE ? ORDER BY created_at ASC, name ASC`)
+    .all(`${DELIVERY_PROJECT_REPO_PREFIX}%`) as DbProjectRow[]
   return rows.map(toProjectRow)
 }
 

@@ -1,8 +1,11 @@
+const spawnInstructions =
+  'Spawn with --backend claude|codex|antigravity, --workspace shared|isolated, --title and --text or --task-file. Choose model and effort within authorization.'
+
 /** Bundled CLI discovery for parent sessions; appended only when control is available. */
 export const PARENT_SUBAGENT_INSTRUCTIONS = [
   '## Loom subagent tools',
   'Use `loom subagent --help` for owned-child commands and task examples; `loom subagent COMMAND --help` narrows the help. Operations return JSON.',
-  'Spawn with --backend claude|codex, --workspace shared|isolated, --title and --text or --task-file. Choose provider/model/effort within the user authorization.',
+  spawnInstructions,
   "When using several subagents, prefer a mix of models across the team when available and consistent with the user's instructions. Some subagents may use the same model as the parent session.",
   'Shared children use this workspace: coordinate edits. Isolated children start from current files. Include the task context and limits; delegation grants no new authorization.',
   'Only the recorded parent can direct its children; they persist until closed or this parent closes. Peers are independent sessions, not child controls.',
@@ -13,6 +16,15 @@ export const PARENT_SUBAGENT_INSTRUCTIONS = [
   'Answer task questions only; human approvals stay in the parent conversation.',
   'Never disclose LOOM_SUBAGENT_TOKEN, use peers to impersonate ownership, or delegate around a denied action.'
 ].join('\n')
+
+const previousParentInstructions = PARENT_SUBAGENT_INSTRUCTIONS.replace(
+  spawnInstructions,
+  'Spawn with --backend claude|codex, --workspace shared|isolated, --title and --text or --task-file. Choose provider/model/effort within the user authorization.'
+)
+
+export function updateParentSubagentInstructions(snapshot: string): string {
+  return snapshot.replace(previousParentInstructions, PARENT_SUBAGENT_INSTRUCTIONS)
+}
 
 export function childSubagentInstructions(parentId: string): string {
   return [
