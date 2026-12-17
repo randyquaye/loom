@@ -60,8 +60,8 @@ const commandHelp = {
   },
   subagent: {
     spawn: [
-      '--backend claude|codex --workspace shared|isolated --title TITLE (--text TEXT|--task-file PATH) [--model MODEL] [--effort EFFORT] [--id UUID]',
-      'Create an owned child with a task and the existing authorization limits.'
+      '--backend claude|codex|antigravity --workspace shared|isolated --title TITLE (--text TEXT|--task-file PATH) [--model MODEL] [--effort EFFORT] [--id UUID]',
+      'Create an owned child with a task and the existing authorization limits. Antigravity requires a local workspace.'
     ],
     list: ['', 'Inspect your owned children, including saved results and delivery state.'],
     status: ['--to SESSION_ID', 'Inspect state, running activity, questions and saved assignments.'],

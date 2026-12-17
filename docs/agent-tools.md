@@ -81,6 +81,8 @@ loom subagent resume --to SESSION_ID
 loom subagent close --to SESSION_ID
 ```
 
+Use `--backend antigravity` to run a Gemini subagent through the signed-in Antigravity CLI in a local workspace.
+
 Choose provider, model, and effort deliberately within the user's instructions.
 When using several subagents, prefer a mix of models across the team when available
 and consistent with the user's instructions. Some subagents may use the same model

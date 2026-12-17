@@ -51,6 +51,7 @@ import {
 import { readInstructionOverlay } from '../instructions/files'
 import { composeInstructions, composeLegacyInstructions } from '../instructions/compose'
 import { COORDINATOR_INSTRUCTIONS } from '../instructions/coordinator'
+import { updateParentSubagentInstructions } from '../instructions/subagents'
 import { migrateProjectInstructions } from '../instructions/migrate-general'
 import { retireWorkspaceAgentsDoc } from '../instructions/legacy-agents'
 import { assertRuntimeRunning, runtimeFor } from '../runtime'
@@ -1363,6 +1364,7 @@ async function sendPreparedTurn(
           env = { ...env, ...toolEnv }
         }
         if (subagentInstructions !== '') {
+          systemPromptAppend = updateParentSubagentInstructions(systemPromptAppend)
           const withSubagents = systemPromptAppend.includes(subagentInstructions)
             ? systemPromptAppend
             : `${systemPromptAppend}\n\n${subagentInstructions}`
