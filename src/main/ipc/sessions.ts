@@ -1,4 +1,9 @@
 import { handle, type IpcDeps } from './registry'
+import { supportsSlashCommands } from '../../shared/slash-commands'
+import { getBackend } from '../agents/registry'
+import { getWorkspaceOrThrow, workspaceModes } from '../db/repos/workspaces'
+import { assertRuntimeRunning, runtimeFor } from '../runtime'
+import { workspaceEnv } from '../workspace/bootstrap'
 import { sessionInstructions } from '../sessions/instructions'
 import { markSessionRead, unreadSessions } from '../sessions/unread'
 import {
@@ -30,6 +35,27 @@ export function registerSessionsIpc(deps: IpcDeps): void {
     listSessions(deps.db, workspaceId, parentSessionId)
   )
   handle('sessions:create', (input) => createSession(deps.db, input))
+  handle('sessions:commands', async ({ backend, ...selection }) => {
+    if (!supportsSlashCommands(backend)) return []
+    const workspace = getWorkspaceOrThrow(deps.db, selection.workspaceId)
+    if (workspace.state !== 'ready') return []
+    assertRuntimeRunning(workspace)
+    const probe = await getBackend(backend)?.startSession(
+      {
+        ...selection,
+        worktreePath: workspace.worktreePath,
+        systemPromptAppend: '',
+        env: await workspaceEnv(deps.db, workspace.id),
+        modes: workspaceModes(deps.db, workspace.id)
+      },
+      runtimeFor(workspace, deps.dataRoot)
+    )
+    try {
+      return (await probe?.listCommands?.(AbortSignal.timeout(6000))) ?? []
+    } finally {
+      await probe?.close()
+    }
+  })
   handle('sessions:send', ({ sessionId, text, attachments, presentation }) =>
     sendTurn(
       deps.db,

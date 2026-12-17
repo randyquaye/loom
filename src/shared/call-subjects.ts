@@ -43,6 +43,7 @@ export const CALL_SUBJECTS: Partial<Record<keyof IpcContract, readonly [SubjectK
   'terminal:list': ['workspace', 'workspaceId'],
   'terminal:attach': ['workspace', 'workspaceId'],
   'sessions:markRead': ['session', 'sessionId'],
+  'sessions:commands': ['workspace', 'workspaceId'],
   'sessions:send': ['session', 'sessionId'],
   'sessions:steer': ['session', 'sessionId'],
   'sessions:steerQueued': ['session', 'sessionId'],

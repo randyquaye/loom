@@ -7,6 +7,12 @@ import {
   type QuestionRequest
 } from '../../../shared/events'
 import type { PromptImage, SessionOpts } from '../../../shared/models'
+import {
+  lifecycleCommandNotice,
+  slashCommand,
+  slashCommandName,
+  type SlashCommand
+} from '../../../shared/slash-commands'
 import { validateQuestionAnswers, visibleQuestionAnswers } from '../../../shared/questions'
 import { addUsageCounts, type UsageCounts } from '../../../shared/usage'
 import { createEventQueue } from '../queue'
@@ -19,6 +25,12 @@ import { machineRuntime, type RuntimeProcess, type WorkspaceRuntime } from '../.
 import { captureStderr } from './spawn'
 
 type Done = Extract<AgentEvent, { type: 'turn.done' }>
+
+function plainPrompt(text: string): string {
+  // Claude also parses slash commands in legacy prompts with no Loom presentation header.
+  return slashCommandName(text.trimStart()) ? `User message:\n${text}` : text
+}
+
 interface Turn {
   id: string
   parser: ReturnType<typeof createClaudeParser>
@@ -53,6 +65,7 @@ export function startClaudeSession(
   let exited = Promise.resolve()
   let initialized: Promise<void> | undefined
   let ready = false
+  let commands: SlashCommand[] = []
   let active: Turn | undefined
   let closed = false
   let providerId = opts.resumeId
@@ -185,7 +198,21 @@ export function startClaudeSession(
       controls.delete(id)
       if (str(reply, 'subtype') === 'error')
         pending?.reject(new Error(str(reply, 'error') ?? 'Claude rejected the request'))
-      else pending?.resolve()
+      else if (pending !== undefined) {
+        const catalog = list(sub(reply, 'response') ?? {}, 'commands')
+        // Older CLIs omit the marker for built-ins, which can require terminal UI.
+        if (catalog.some((command) => command['builtin'] === true)) {
+          commands = catalog.flatMap((command) => {
+            const parsed = slashCommand.safeParse(command)
+            if (!parsed.success) return []
+            const { name } = parsed.data
+            if (lifecycleCommandNotice(`/${name}`)) return []
+            if (command['builtin'] === true && !['compact', 'simplify'].includes(name)) return []
+            return [parsed.data]
+          })
+        }
+        pending.resolve()
+      }
       return
     }
     if (type === 'control_request') {
@@ -268,9 +295,9 @@ export function startClaudeSession(
     }
     if (type === 'result') maybeFinish()
   }
-  function connect(): Promise<void> {
+  function connect(discovery = false): Promise<void> {
     if (initialized !== undefined) return initialized
-    proc = runtime.spawn('claude', args, {
+    proc = runtime.spawn('claude', discovery ? [...args, '--no-session-persistence'] : args, {
       cwd: opts.worktreePath,
       env: { ...opts.env, CLAUDE_CODE_SDK_READS_SESSION_STATE: '1' }
     })
@@ -319,7 +346,18 @@ export function startClaudeSession(
   return {
     events: queue.iterable,
     providerSessionId: () => providerId,
-    async send(text, images = []) {
+    async listCommands(signal) {
+      signal.throwIfAborted()
+      const abort = () => fail(new Error('Claude command discovery timed out'))
+      signal.addEventListener('abort', abort, { once: true })
+      try {
+        await connect(true)
+        return commands
+      } finally {
+        signal.removeEventListener('abort', abort)
+      }
+    },
+    async send(text, images = [], commandText) {
       if (closed || active !== undefined) throw new Error('Claude session is closed or already running')
       const id = randomUUID()
       let resolve!: () => void
@@ -339,7 +377,10 @@ export function startClaudeSession(
       try {
         await connect()
         if (active !== turn || closed) return
-        await write(user(text, images))
+        const name = slashCommandName(commandText ?? '')
+        const prompt =
+          commandText && commands.some((command) => command.name === name) ? commandText : plainPrompt(text)
+        await write(user(prompt, images))
         await turn.done
       } catch (error) {
         fail(error instanceof Error ? error : new Error(String(error)))
@@ -364,7 +405,7 @@ export function startClaudeSession(
               reject,
               ...(messageId === undefined ? {} : { messageId })
             })
-            void write(user(text, images, id)).catch((error: Error) => {
+            void write(user(plainPrompt(text), images, id)).catch((error: Error) => {
               guidance.delete(id)
               reject(error)
             })

@@ -2,6 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import type { QueuedMessage, SessionRow } from '../../../shared/ipc-contract'
 import { EFFORTS, type BackendId, type Effort } from '../../../shared/models'
+import {
+  lifecycleCommandNotice,
+  slashCommandName,
+  supportsSlashCommands
+} from '../../../shared/slash-commands'
 import { FIX_ERRORS_PROMPT, REVIEW_DIFF_PROMPT } from '../../../shared/prompts/flows'
 import { initialChoice, useDefaults } from '../../state/defaults'
 import { useFiles } from '../../state/files'
@@ -29,6 +34,7 @@ import { ModelPicker } from './ModelPicker'
 import { NextUnread } from './NextUnread'
 import { HeadphonesIcon, MicIcon, SpeakerIcon } from '../ui/icons'
 import { VoiceStage } from './VoiceStage'
+import { CommandTextarea } from './CommandTextarea'
 import './flow.css'
 
 export function Composer({
@@ -179,6 +185,8 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
       (flow === undefined && text.trim() === '' && attachments.length === 0)
     )
       return
+    const notice = flow === undefined && lifecycleCommandNotice(text)
+    if (notice) return push(notice, 'err')
     const presentation = capturePresentation('typed')
     inFlight.current = true
     setPending(flow ?? 'message')
@@ -306,10 +314,11 @@ function StartComposer({ workspaceId, disabled }: { workspaceId: string; disable
         )}
         <AttachChips sessionId={draftKey} disabled={disabled || busy} />
         <ComposerBox disabled={disabled || busy}>
-          <textarea
+          <CommandTextarea
             ref={ref}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            setText={setText}
+            scope={attachments.length === 0 ? { workspaceId, ...choice } : null}
             placeholder="Ask anything…"
             aria-label="Message"
             onKeyDown={(e) => {
@@ -397,6 +406,7 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
   const steerByDefault = usePreferences((s) => s.steerByDefault)
   const push = useToasts((s) => s.push)
   const { text, setText, ref } = useComposeText(sessionId)
+  const hasSlashCommands = supportsSlashCommands(session?.backend)
   const talk = useTalk(sessionId, (utterance) => {
     if (handleVoiceCommand(utterance)) return
     const ui = useUi.getState()
@@ -573,12 +583,16 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
     const prompt = useUi.getState().draftBySession[sessionId] ?? text
     const attachments = useUi.getState().attachmentsBySession[sessionId] ?? []
     if (disabled || (prompt.trim() === '' && attachments.length === 0)) return
+    const notice = lifecycleCommandNotice(prompt)
+    if (notice) return push(notice, 'err')
+    const command = hasSlashCommands && attachments.length === 0 && slashCommandName(prompt) !== undefined
     const presentation = capturePresentation('typed')
     setText('')
     useUi.getState().clearAttachments(sessionId)
     try {
       // The store's send/sendNow take no attachments; call the bridge directly.
-      if (mode === 'steer') await window.loom.sessions.steer(sessionId, prompt, attachments, presentation)
+      if (mode === 'steer' && !command)
+        await window.loom.sessions.steer(sessionId, prompt, attachments, presentation)
       else if (mode === 'interrupt')
         await window.loom.sessions.sendNow(sessionId, prompt, attachments, presentation)
       else await window.loom.sessions.send(sessionId, prompt, attachments, presentation)
@@ -644,7 +658,8 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
               <span className="composer-queue-tag" title={message.deliveryError}>
                 {message.waitingFor ?? 'queued'}
               </span>
-              {(message.source === 'subagent' || (busy && canSteer)) && (
+              {(message.source === 'subagent' ||
+                (busy && canSteer && !(hasSlashCommands && slashCommandName(message.text)))) && (
                 <button
                   type="button"
                   className="btn btn-ghost composer-queue-steer"
@@ -692,10 +707,13 @@ function SessionComposer({ sessionId, disabled }: { sessionId: string; disabled:
         </div>
       )}
       <ComposerBox disabled={disabled}>
-        <textarea
+        <CommandTextarea
           ref={ref}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          setText={setText}
+          scope={
+            session === null || attached.length > 0 ? null : { ...session, effort: asEffort(session.effort) }
+          }
           placeholder="Ask anything…"
           aria-label="Message"
           onBlur={() => {
